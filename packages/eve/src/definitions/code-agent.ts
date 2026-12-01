@@ -100,6 +100,15 @@ export function defineAgent(definition: CodeAgentDefinition): SessionAgent {
     sandbox: async () => resolvedSandbox,
     settings: () =>
       settingsOf({
+        compactionModel:
+          typeof definition.compaction?.model === "string"
+            ? {
+                id: definition.compaction.model,
+                ...(definition.compaction.modelContextWindowTokens !== undefined && {
+                  modelContextWindowTokens: definition.compaction.modelContextWindowTokens,
+                }),
+              }
+            : undefined,
         compactionThresholdPercent: definition.compaction?.threshold,
         modelCallsPerStep: definition.modelCallsPerStep,
         reasoning: definition.reasoning,

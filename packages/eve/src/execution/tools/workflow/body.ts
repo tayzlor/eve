@@ -131,9 +131,26 @@ export function startCallBody(input: WorkflowBodyInput): StartedWorkflowBody {
   const agentSessions = createAgentSessions(run, usage);
   const ctx = createCallContext(input, signals, agentSessions.open);
   attachWorkflowToolRunContext(ctx, run);
+  const inProcessShim = (globalThis as Record<PropertyKey, unknown>)[
+    Symbol.for("eve.in-process-workflow-shim")
+  ] as
+    | {
+        readonly hasHost: () => boolean;
+        readonly attachStepMethods?: (
+          ctx: WorkflowCallContext,
+          run: WorkflowToolRunContext,
+        ) => () => Promise<void>;
+      }
+    | undefined;
+  const releaseSteps = inProcessShim?.hasHost()
+    ? inProcessShim.attachStepMethods?.(ctx, run)
+    : undefined;
   return {
     asks,
-    close: agentSessions.close,
+    close: async () => {
+      await releaseSteps?.();
+      await agentSessions.close();
+    },
     control: signals,
     outcome: executeCallBody(input, ctx, signals, from),
     usage,

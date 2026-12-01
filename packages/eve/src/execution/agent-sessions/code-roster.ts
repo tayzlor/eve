@@ -1,4 +1,10 @@
+import { codeModelDefinition } from "#definitions/model.js";
+import {
+  InvalidRuntimeModelSelectionError,
+  resolveRuntimeModelSelection,
+} from "#runtime/agent/resolve-model.js";
 import { runtimeNodeId, type SessionAgent } from "#runtime/sessions/session-agent.js";
+import { toErrorMessage } from "#shared/errors.js";
 import { NonRetryableError } from "#shared/run-errors.js";
 import { AGENT_TOOL_DESCRIPTION, AGENT_TOOL_NAME } from "#tools/framework/agent-contract.js";
 import type { WorkflowAgentMetadata } from "#tools/workflow-definition.js";
@@ -36,10 +42,16 @@ export function codeAgentDelegates(
 
 export function codeAgentRoster(owner: CodeRosterOwner): AgentRoster {
   return {
-    childRuntime: (target) => ({
-      agent:
-        target.source.type === "runtime" ? owner.agent : declared(owner, target.action.name).agent,
-    }),
+    childRuntime: (target, runtimeOverrides) => {
+      const baseAgent =
+        target.source.type === "runtime" ? owner.agent : declared(owner, target.action.name).agent;
+      return {
+        agent:
+          runtimeOverrides?.model === undefined
+            ? baseAgent
+            : withModelOverride(baseAgent, runtimeOverrides.model),
+      };
+    },
     remoteAgentNames: () => [],
     resolveAction(callId, input) {
       const name = input.target;
@@ -55,10 +67,39 @@ export function codeAgentRoster(owner: CodeRosterOwner): AgentRoster {
       const { agent, description } = declared(owner, name);
       return { ...common, description, kind: "subagent-call", nodeId: runtimeNodeId(agent) };
     },
-    runtimeOverrides: async (name) => {
-      throw new NonRetryableError(
-        `ctx.agent("${name}", { model }) can't override the model of an agent defined in code yet.`,
-      );
+    async runtimeOverrides(name, model) {
+      try {
+        const withWindow =
+          typeof model === "string"
+            ? { model, modelContextWindowTokens: 200_000 }
+            : typeof model === "object" && model !== null && "model" in model
+              ? {
+                  ...model,
+                  modelContextWindowTokens:
+                    (model as { readonly modelContextWindowTokens?: number })
+                      .modelContextWindowTokens ?? 200_000,
+                }
+              : model;
+        const selection = await resolveRuntimeModelSelection({
+          durability: "durable",
+          modelMetadata: async () => ({
+            fetchedAt: null,
+            kind: "eve-model-metadata",
+            models: [],
+            providerAliases: {},
+            version: 1,
+          }),
+          selection: withWindow,
+        });
+        return { model: selection.reference };
+      } catch (error) {
+        if (error instanceof InvalidRuntimeModelSelectionError) {
+          throw new NonRetryableError(
+            `ctx.agent("${name}", { model }) could not resolve the model selection: ${toErrorMessage(error)}`,
+          );
+        }
+        throw error;
+      }
     },
     startTarget(action, isRootSession) {
       if (action.kind !== "subagent-call") {
@@ -76,6 +117,29 @@ export function codeAgentRoster(owner: CodeRosterOwner): AgentRoster {
       }
       const { description } = declared(owner, action.subagentName);
       return { action, kind: "local", source: { description, type: "local" } };
+    },
+  };
+}
+
+function withModelOverride(
+  agent: SessionAgent,
+  model: NonNullable<NonNullable<Parameters<AgentRoster["childRuntime"]>[1]>["model"]>,
+): SessionAgent {
+  const override = codeModelDefinition({
+    choose: () => ({
+      model: model.id,
+      ...(model.contextWindowTokens !== undefined && {
+        modelContextWindowTokens: model.contextWindowTokens,
+      }),
+      ...(model.reasoning !== undefined && { reasoning: model.reasoning }),
+    }),
+    label: "override#model",
+  });
+  return {
+    ...agent,
+    async definitions() {
+      const defs = await agent.definitions();
+      return [override, ...defs.filter((def) => def.id !== "model:agent")];
     },
   };
 }

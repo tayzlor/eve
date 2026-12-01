@@ -16,6 +16,7 @@ import type { EveAuthResult } from "#eve-channel/types.js";
 import { createInProcessRouteTools } from "#cli/dev/in-process-route-tools.js";
 import type { AgentInfoResult } from "#client/agent-info-types.js";
 import { createInProcessRuntime } from "#execution/in-process/runtime.js";
+import { passThroughBoundary } from "#execution/in-process/step-boundary.js";
 import { dispatchInProcessWebhook } from "#execution/in-process/workflow-shim.js";
 import { createLogger, logError } from "#internal/logging.js";
 import {
@@ -120,7 +121,10 @@ export async function startInProcessHttpServer(
   const url = `http://${boundHost}:${address.port}`;
 
   const release = holdSessionAgent(agent);
-  runtime = createInProcessRuntime({ agent: liveAgent }, { callbackBaseUrl: url });
+  runtime = createInProcessRuntime(
+    { agent: liveAgent },
+    { callbackBaseUrl: url, stepBoundary: passThroughBoundary },
+  );
   const to = createCrossChannelToFn(runtime, crossChannelTargets);
   interface MountedRoute {
     readonly adapter: ChannelAdapter;

@@ -1,9 +1,26 @@
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
+import {
+  AuthKey,
+  InitiatorAuthKey,
+  SessionIdKey,
+  SessionKey,
+  SteeredByKey,
+} from "#context/keys.js";
+import { ownerFieldsOf, ownerReference } from "#execution/agent-sessions/owner.js";
 import type { RunHost } from "#execution/run-host.js";
+import { ensureSandboxAccess, type EnsuredSandboxAccess } from "#execution/sandbox/ensure.js";
+import { createToolChannelTo } from "#execution/tools/channel-to.js";
+import type { WorkflowToolRunContext } from "#execution/tools/workflow/ask.js";
+import { workflowToolStep } from "#execution/tools/workflow/step.js";
+import { withWorkflowStepAuthorization } from "#execution/tools/workflow/step-execution.js";
+import { resolveSessionAgent } from "#runtime/sessions/runtime-context-keys.js";
+import { runtimeNodeId } from "#runtime/sessions/session-agent.js";
 import { eveGlobal } from "#shared/eve-global.js";
 import { NonRetryableError } from "#shared/run-errors.js";
+import type { SandboxEnvironmentIdentity } from "#shared/sandbox-environment.js";
 import { createUlid } from "#shared/ulid.js";
+import type { ToolContext } from "#tools/definition.js";
 
 const InProcessWorkflowHostKey = new ContextKey<RunHost>("eve.in-process-workflow-host");
 
@@ -211,6 +228,10 @@ export function inProcessWorkflowMetadata() {
 const WORKFLOW_SHIM_SYMBOL = Symbol.for("eve.in-process-workflow-shim");
 
 export interface InProcessWorkflowShim {
+  readonly attachStepMethods: (
+    ctx: ToolContext,
+    run: WorkflowToolRunContext,
+  ) => () => Promise<void>;
   readonly hasHost: () => boolean;
   readonly createHook: typeof inProcessCreateHook;
   readonly createWebhook: typeof inProcessCreateWebhook;
@@ -228,10 +249,128 @@ export interface InProcessWorkflowShim {
   }>;
 }
 
+function attachInProcessStepMethods(
+  ctx: ToolContext,
+  run: WorkflowToolRunContext,
+): () => Promise<void> {
+  const getTokenStep = workflowToolStep(
+    async () => undefined,
+    withWorkflowStepAuthorization(
+      async (
+        stepCtx: ToolContext,
+        provider: Parameters<ToolContext["getToken"]>[0],
+        options: Parameters<ToolContext["getToken"]>[1],
+      ) => await stepCtx.getToken(provider, options),
+    ),
+  );
+  const requireAuthStep = workflowToolStep(
+    async () => undefined,
+    withWorkflowStepAuthorization(
+      async (
+        stepCtx: ToolContext,
+        provider: Parameters<ToolContext["requireAuth"]>[0],
+        options: Parameters<ToolContext["requireAuth"]>[1],
+      ) => await stepCtx.requireAuth(provider, options),
+    ),
+  );
+
+  const loadAgent = async () =>
+    await resolveSessionAgent(ownerReference(ownerFieldsOf(run.agentContext)));
+  let sandboxOpening: Promise<EnsuredSandboxAccess> | undefined;
+  const openSandbox = async (): Promise<EnsuredSandboxAccess> => {
+    sandboxOpening ??= (async () => {
+      const agent = await loadAgent();
+      const sandbox = await agent.sandbox();
+      if (sandbox === undefined) {
+        throw new Error("This agent does not have a sandbox configured for ctx.getSandbox().");
+      }
+      const { sessionId, state } = run.agentContext.sandbox;
+      const common = {
+        nodeId: runtimeNodeId(agent),
+        ownsSandbox: false,
+        registry: sandbox.registry,
+        sessionId,
+        shutdownTracking: "call" as const,
+        state: state ?? null,
+      };
+      return "preparedArtifact" in sandbox.template
+        ? ensureSandboxAccess({
+            ...common,
+            appRoot: sandbox.template.appRoot,
+            preparedArtifact: sandbox.template.preparedArtifact,
+          })
+        : ensureSandboxAccess({
+            ...common,
+            compiledArtifactsSource: sandbox.template.compiledArtifactsSource,
+          });
+    })();
+    return await sandboxOpening;
+  };
+
+  const toFn = createToolChannelTo({
+    createRuntime: () => {
+      throw new Error("Cross-channel runtime is not configured for this in-process agent.");
+    },
+    delegated: run.agentContext.delegated === true,
+    loadAgent,
+  });
+
+  const mutable = ctx as {
+    getSandbox: ToolContext["getSandbox"];
+    getToken: ToolContext["getToken"];
+    requireAuth: ToolContext["requireAuth"];
+    to: ToolContext["to"];
+  };
+  mutable.getToken = ((provider, options) =>
+    getTokenStep(ctx, provider, options)) as ToolContext["getToken"];
+  mutable.requireAuth = ((provider, options) =>
+    requireAuthStep(ctx, provider, options)) as ToolContext["requireAuth"];
+  mutable.getSandbox = (async (environment?: SandboxEnvironmentIdentity) => {
+    const access = await openSandbox();
+    if (environment !== undefined && access.environment?.provider !== environment.provider) {
+      throw new InProcessFatalError(
+        'ctx.getSandbox() in a "use step" function received a sandbox environment the session\'s sandbox does not use. ' +
+          "Pass the environment the agent's sandbox definition opens, or call ctx.getSandbox() without one.",
+      );
+    }
+    const opened = await access.open();
+    if (opened === null) {
+      throw new Error("The session's sandbox could not be opened.");
+    }
+    return opened;
+  }) as ToolContext["getSandbox"];
+  mutable.to = ((...toArgs: Parameters<ToolContext["to"]>) => {
+    const target = toFn(...toArgs);
+    const runWithStepContext = <T>(fn: () => Promise<T>): Promise<T> => {
+      const container = new ContextContainer();
+      container.set(AuthKey, ctx.session.auth.current);
+      container.set(InitiatorAuthKey, ctx.session.auth.initiator);
+      if (ctx.session.auth.steeredBy !== undefined && ctx.session.auth.steeredBy.length > 0) {
+        container.set(SteeredByKey, ctx.session.auth.steeredBy);
+      }
+      container.set(SessionIdKey, ctx.session.id);
+      container.setVirtualContext(SessionKey, { ...ctx.session, sessionId: ctx.session.id });
+      return contextStorage.run(container, fn);
+    };
+    return {
+      ...target,
+      send: (message, options) => runWithStepContext(() => target.send(message, options)),
+    };
+  }) as ToolContext["to"];
+
+  return async () => {
+    if (sandboxOpening !== undefined) {
+      const access = await sandboxOpening.catch(() => undefined);
+      await access?.release();
+    }
+  };
+}
+
 export function installInProcessWorkflowShim(
   resumeHook: (token: string, payload: unknown) => Promise<void>,
 ): void {
   const shim: InProcessWorkflowShim = {
+    attachStepMethods: attachInProcessStepMethods,
     createHook: inProcessCreateHook,
     createWebhook: inProcessCreateWebhook,
     getWorkflowMetadata: inProcessWorkflowMetadata,
