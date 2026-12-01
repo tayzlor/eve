@@ -6,6 +6,7 @@ import {
   prepareDevelopmentExtensions,
 } from "#compiler/development-extensions.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#compiler/manifest.js";
+import { DEFAULT_AGENT_MODEL_ID } from "#shared/default-agent-model.js";
 import {
   type CodeAgentDefinition,
   defineAgent as defineCodeAgent,
@@ -14,6 +15,7 @@ import { eve } from "#definitions/defaults.js";
 import {
   dynamicSubagentDefinitionOf,
   hiddenSubagentDefinitionOf,
+  subagentDefinitionOf,
   subagentNodeId,
 } from "#definitions/delegation.js";
 import { hookDefinition } from "#definitions/hooks.js";
@@ -99,7 +101,12 @@ async function agentOf(
     );
   }
   const config = loadedConfig.kind === "static" ? loadedConfig.config : undefined;
-  if (config?.tool !== undefined && config.tool !== true && config.tool !== false) {
+  if (
+    config?.tool !== undefined &&
+    config.tool !== true &&
+    config.tool !== false &&
+    config.tool !== "deferred"
+  ) {
     throw new Error(
       `${where(manifest)}: "tool: ${JSON.stringify(config.tool)}" needs the agent's build: an agent defined in code exposes each subagent as a tool.`,
     );
@@ -126,24 +133,25 @@ async function agentOf(
     ...(identity.isRoot ? options.extraSubagents : undefined),
   };
   const dynamicSubagentDefinitions: Definition[] = [];
-  for (const sourceManifest of sources) {
+  for (const { manifest: sourceManifest, namespace } of scopedSources) {
     for (const subagent of sourceManifest.subagents) {
-      const loadedSubagent = await loadSubagent(subagent.manifest, subagent.subagentId, options);
+      const subagentName = namespaced(namespace, subagent.subagentId);
+      const loadedSubagent = await loadSubagent(subagent.manifest, subagentName, options);
       if (loadedSubagent.kind === "static") {
-        if (loadedSubagent.hidden) {
+        if (loadedSubagent.toolMode === "hidden") {
           dynamicSubagentDefinitions.push(
-            hiddenSubagentDefinitionOf(subagent.subagentId, loadedSubagent.agent),
+            hiddenSubagentDefinitionOf(subagentName, loadedSubagent.agent),
+          );
+        } else if (loadedSubagent.toolMode === "deferred") {
+          dynamicSubagentDefinitions.push(
+            subagentDefinitionOf(subagentName, loadedSubagent.agent, { deferred: true }),
           );
         } else {
-          subagents[subagent.subagentId] = loadedSubagent.agent;
+          subagents[subagentName] = loadedSubagent.agent;
         }
       } else {
         dynamicSubagentDefinitions.push(
-          dynamicSubagentDefinitionOf(
-            subagent.subagentId,
-            loadedSubagent.agent,
-            loadedSubagent.evaluate,
-          ),
+          dynamicSubagentDefinitionOf(subagentName, loadedSubagent.agent, loadedSubagent.evaluate),
         );
       }
     }
@@ -168,16 +176,7 @@ async function agentOf(
   const staticModel = loadedConfig.kind === "static" ? loadedConfig.config.model : undefined;
   const model: CodeAgentDefinition["model"] =
     loadedConfig.kind === "dynamic"
-      ? async (ctx) => {
-          const resolved = await loadedConfig.evaluate(ctx);
-          if (resolved == null) {
-            throw new Error(`Subagent "${identity.name}" is disabled for this session.`);
-          }
-          const subModel = resolved.model;
-          return (
-            isDynamicSentinel(subModel) ? await dynamicEvaluate(subModel)(ctx) : subModel
-          ) as PublicAgentDynamicModelResult;
-        }
+      ? DEFAULT_AGENT_MODEL_ID
       : isDynamicSentinel(staticModel)
         ? (ctx) => dynamicEvaluate(staticModel)(ctx) as Promise<PublicAgentDynamicModelResult>
         : staticModelResultOf(staticModel, config);
@@ -367,7 +366,11 @@ async function loadSubagent(
   name: string,
   options: LoadAgentOptions & { readonly appRoot: string },
 ): Promise<
-  | { readonly kind: "static"; readonly agent: SessionAgent; readonly hidden: boolean }
+  | {
+      readonly kind: "static";
+      readonly agent: SessionAgent;
+      readonly toolMode: "default" | "deferred" | "hidden";
+    }
   | {
       readonly kind: "dynamic";
       readonly agent: SessionAgent;
@@ -383,7 +386,13 @@ async function loadSubagent(
   if (loadedConfig.kind === "dynamic") {
     return { agent, evaluate: loadedConfig.evaluate, kind: "dynamic" };
   }
-  return { agent, hidden: loadedConfig.config.tool === false, kind: "static" };
+  const toolMode =
+    loadedConfig.config.tool === false
+      ? "hidden"
+      : loadedConfig.config.tool === "deferred"
+        ? "deferred"
+        : "default";
+  return { agent, kind: "static", toolMode };
 }
 
 type LoadedConfig =
@@ -525,7 +534,8 @@ async function importExport(
     try {
       namespace = (await import(pathToFileURL(entryPath).href)) as Record<string, unknown>;
     } catch (error) {
-      if ((error as { code?: unknown })?.code !== "ERR_MODULE_NOT_FOUND") throw error;
+      const code = (error as { code?: unknown })?.code;
+      if (code !== "ERR_MODULE_NOT_FOUND" && code !== "ERR_UNKNOWN_FILE_EXTENSION") throw error;
       namespace = await importReloadableModule({ appRoot, cacheBust: "init", entryPath });
     }
   }

@@ -21,7 +21,11 @@ export function subagentNodeId(name: string): string {
   return `subagents/${name}`;
 }
 
-export function subagentDefinitionOf(name: string, agent: SessionAgent): Definition {
+export function subagentDefinitionOf(
+  name: string,
+  agent: SessionAgent,
+  options: { readonly deferred?: boolean } = {},
+): Definition {
   const reservation = eveNamespaceReservation(name);
   if (reservation !== undefined) {
     throw new Error(`Subagent "${name}" uses a reserved name. ${reservation}; rename it.`);
@@ -35,6 +39,7 @@ export function subagentDefinitionOf(name: string, agent: SessionAgent): Definit
   const logicalPath = `subagents/${name}/agent.ts`;
   const tool = createPreparedWorkflowToolHarnessDefinition(
     createPreparedRuntimeSubagentTool({
+      ...(options.deferred === true && { deferred: true }),
       description,
       kind: "subagent",
       logicalPath,

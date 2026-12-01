@@ -1,5 +1,5 @@
-import { mkdir, rm } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { mkdir, readFile, rm } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { rolldown } from "rolldown";
@@ -31,7 +31,32 @@ export async function importReloadableModule(input: {
   const bundle = await rolldown({
     external: (id, _importer, isResolved) => isExternalSpecifier(id, input.entryPath, isResolved),
     input: input.entryPath,
+    moduleTypes: {
+      ".md": "text",
+      ".txt": "text",
+    },
     platform: "node",
+    plugins: [
+      {
+        name: "eve-raw-query",
+        resolveId(source, importer) {
+          if (!source.endsWith("?raw") || importer === undefined) return null;
+          const clean = source.slice(0, -4);
+          return `${resolve(dirname(importer), clean)}?raw`;
+        },
+        async load(id) {
+          if (id.endsWith("?raw")) {
+            const content = await readFile(id.slice(0, -4), "utf8");
+            return `export default ${JSON.stringify(content)};`;
+          }
+          if (id.endsWith(".bin")) {
+            const content = await readFile(id);
+            return `export default ${JSON.stringify(`data:application/octet-stream;base64,${content.toString("base64")}`)};`;
+          }
+          return null;
+        },
+      },
+    ],
   });
   try {
     await bundle.write({

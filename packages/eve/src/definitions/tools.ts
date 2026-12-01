@@ -9,6 +9,11 @@ import { workflowIdForHandling } from "#runtime/subagents/workflow-reference.js"
 import type { ResolvedDynamicDefinition } from "#runtime/types.js";
 import type { JsonObject } from "#shared/json.js";
 import type { InternalToolDefinition, ToolDefinition } from "#tools/definition.js";
+import { UNSPECIFIED_INPUT_SCHEMA } from "#tools/schema.js";
+import {
+  isWebSearchToolDefinition,
+  resolveWebSearchActivityLabel,
+} from "#tools/provided/web-search.js";
 import { isBrandedToolEntry, type DynamicToolEntry } from "#tools/dynamic.js";
 import { isFrameworkTool, isPromotesToTask } from "#tools/provided/framework-tool.js";
 import {
@@ -116,7 +121,7 @@ export function contributeTools(source: ToolSource, result: unknown, ctx: Contex
 }
 
 const TOOLS: EntryKind = {
-  is: isBrandedToolEntry,
+  is: (value) => isBrandedToolEntry(value) || isWebSearchToolDefinition(value),
   made: "defineTool()",
   noun: "tool",
   pattern: TOOL_SLUG_PATTERN,
@@ -193,6 +198,19 @@ function liveTool(
   name: string,
   authored: DynamicToolEntry,
 ): HarnessToolDefinition {
+  if (isWebSearchToolDefinition(authored)) {
+    return {
+      behavior: {
+        availability: [],
+        handling: { kind: "provider-tool", provider: authored.provider },
+      },
+      description: authored.description,
+      frameworkTool: true,
+      inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+      label: { start: resolveWebSearchActivityLabel },
+      name,
+    };
+  }
   const entry = authored as ToolDefinition<unknown, unknown>;
   const definition = entry as ToolDefinition<unknown, unknown> & Partial<InternalToolDefinition>;
   const common = {

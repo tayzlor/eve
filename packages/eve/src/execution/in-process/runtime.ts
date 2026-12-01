@@ -213,17 +213,15 @@ function createInProcessTimeoutControl(
   const arm = (deadlineMs: number): void => {
     if (timer !== undefined) clearTimeout(timer);
     if (disposed) return;
-    timer = setTimeout(
-      () => {
-        timer = undefined;
-        if (disposed) return;
-        void deliverTimeout(sessionCommandHookToken(sessionId), {
-          kind: "session-timeout",
-          ownerRunId: sessionId,
-        }).catch(() => undefined);
-      },
-      Math.max(0, deadlineMs - Date.now()),
-    );
+    const delay = Math.min(2_147_483_647, Math.max(0, deadlineMs - Date.now()));
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (disposed) return;
+      void deliverTimeout(sessionCommandHookToken(sessionId), {
+        kind: "session-timeout",
+        ownerRunId: sessionId,
+      }).catch(() => undefined);
+    }, delay);
     timer.unref?.();
   };
 

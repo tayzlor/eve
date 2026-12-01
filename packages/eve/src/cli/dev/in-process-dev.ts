@@ -1,6 +1,6 @@
 import { readdir } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 import {
   defaultDevelopmentExtensions,
@@ -84,6 +84,9 @@ export async function startInProcessDev(
   process.env[DEVELOPMENT_WORKER_APP_ROOT_ENV] = options.appRoot;
   let watched: WatchedAgent;
   try {
+    if (options.instrumentation === true) {
+      await loadInProcessInstrumentation(options.appRoot, agentRoot, basename(options.appRoot));
+    }
     watched = await watchAgent(agentRoot, {
       appRoot: options.appRoot,
       developmentExtensions: options.developmentExtensions ?? defaultDevelopmentExtensions(),
@@ -91,13 +94,6 @@ export async function startInProcessDev(
       onReload: options.onReload,
       sandbox,
     });
-    if (options.instrumentation === true) {
-      await loadInProcessInstrumentation(
-        options.appRoot,
-        agentRoot,
-        watched.agent.name ?? watched.agent.id,
-      );
-    }
   } catch (error) {
     if (options.instrumentation === true) {
       await shutdownInstrumentationProviders().catch(() => undefined);
@@ -255,7 +251,8 @@ async function loadInProcessInstrumentation(
     try {
       mod = (await import(pathToFileURL(entryPath).href)) as Record<string, unknown>;
     } catch (error) {
-      if ((error as { code?: unknown })?.code !== "ERR_MODULE_NOT_FOUND") throw error;
+      const code = (error as { code?: unknown })?.code;
+      if (code !== "ERR_MODULE_NOT_FOUND" && code !== "ERR_UNKNOWN_FILE_EXTENSION") throw error;
       mod = await importReloadableModule({ appRoot, cacheBust: `inst-${slot}`, entryPath });
     }
     if (mod.default !== undefined) {

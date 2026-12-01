@@ -1,6 +1,5 @@
 import { InvalidToolStubTargetError } from "#tool-stubs/validate-targets.js";
 import { readStubFailure, readMatchedStubRules } from "#execution/tool-stubs/steps.js";
-import { getRun } from "#internal/workflow/runtime.js";
 import { proxyStreamResponse } from "#eve-channel/stream-headers.js";
 import { descendantStreamResponse } from "#eve-channel/descendant-stream.js";
 import { handleExpiredLegacyAuthorization } from "#execution/legacy-session/authorization.js";
@@ -15,6 +14,7 @@ import {
   handleWorkflowWebhookRequest,
   WORKFLOW_WEBHOOK_ROUTE_PATTERN,
 } from "#execution/workflow-webhook-route.js";
+import { assertSessionHistoryReadable } from "#execution/session-event-stream.js";
 import { createLogger, logError } from "#internal/logging.js";
 import {
   readAgentInfoRouteResponse,
@@ -658,7 +658,9 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
         const sessionId = requireSessionId(params);
         if (sessionId instanceof Response) return sessionId;
         try {
-          if (!(await getRun(sessionId).exists)) {
+          try {
+            await assertSessionHistoryReadable(sessionId);
+          } catch {
             return Response.json({ error: "Session not found.", ok: false }, { status: 404 });
           }
           return Response.json(
