@@ -220,10 +220,12 @@ export function createInProcessDevelopmentServer(
         await serverState.write({ id: serverId, pid: process.pid, url: httpServer.url });
         const previousBaseUrl = process.env.WORKFLOW_LOCAL_BASE_URL;
         const previousPort = process.env.PORT;
+        const previousEveDev = process.env.EVE_DEV;
         const previousDevAppRoot = process.env.EVE_DEV_APP_ROOT;
         const previousDevControlUrl = process.env.EVE_DEV_CONTROL_URL;
         process.env.WORKFLOW_LOCAL_BASE_URL = httpServer.url;
         process.env.PORT = String(httpServer.port);
+        process.env.EVE_DEV = "1";
         process.env.EVE_DEV_APP_ROOT = appRoot;
         process.env.EVE_DEV_CONTROL_URL = httpServer.url;
         restoreBaseUrl = () => {
@@ -231,6 +233,8 @@ export function createInProcessDevelopmentServer(
           else process.env.WORKFLOW_LOCAL_BASE_URL = previousBaseUrl;
           if (previousPort === undefined) delete process.env.PORT;
           else process.env.PORT = previousPort;
+          if (previousEveDev === undefined) delete process.env.EVE_DEV;
+          else process.env.EVE_DEV = previousEveDev;
           if (previousDevAppRoot === undefined) delete process.env.EVE_DEV_APP_ROOT;
           else process.env.EVE_DEV_APP_ROOT = previousDevAppRoot;
           if (previousDevControlUrl === undefined) delete process.env.EVE_DEV_CONTROL_URL;

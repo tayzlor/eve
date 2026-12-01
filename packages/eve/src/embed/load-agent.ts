@@ -10,6 +10,7 @@ import { agentActionInput } from "#execution/agent-sessions/target.js";
 import { registerCodeWorkflow, type WorkflowFunction } from "#execution/in-process/runs.js";
 import { prewarmAppSandboxes } from "#execution/sandbox/prewarm.js";
 import { loadCompiledModuleMapFromAuthoredSource } from "#internal/authored-module-map-loader.js";
+import { holdSessionAgent } from "#runtime/sessions/session-agent.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
 import { createRuntimeAdapterRegistry } from "#runtime/channels/registry.js";
 import { createDiskRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
@@ -179,19 +180,19 @@ export async function loadAgent(
                   : node.turnAgent,
             };
             const subAgent = fromCompiledBundle(subBundle);
-            return {
-              agent: {
-                ...subAgent,
-                reference: { id: `${baseAgent.id}:${nodeId}`, kind: "runtime" },
-                async sandbox() {
-                  await ensurePrewarmed();
-                  return {
-                    registry: node.sandboxRegistry,
-                    template: { compiledArtifactsSource },
-                  };
-                },
+            const wrappedSubAgent: SessionAgent = {
+              ...subAgent,
+              reference: { id: `${baseAgent.id}:${nodeId}`, kind: "runtime" },
+              async sandbox() {
+                await ensurePrewarmed();
+                return {
+                  registry: node.sandboxRegistry,
+                  template: { compiledArtifactsSource },
+                };
               },
             };
+            holdSessionAgent(wrappedSubAgent);
+            return { agent: wrappedSubAgent };
           }
           return baseRoster.childRuntime(target, runtimeOverrides);
         },
