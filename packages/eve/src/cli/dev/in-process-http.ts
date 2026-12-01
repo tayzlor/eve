@@ -24,6 +24,7 @@ import {
   attachRouteSessionCreator,
   attachSkillFileSource,
 } from "#internal/nitro/routes/channel-route-context.js";
+import { EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH } from "#protocol/routes.js";
 import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
 
 const log = createLogger("cli.dev.in-process-http");
@@ -38,6 +39,7 @@ export interface InProcessHttpServerOptions {
   readonly caller?: SessionAuthContext;
   readonly host?: string;
   readonly port?: number;
+  readonly serverId?: string;
 }
 
 export interface InProcessHttpServerHandle {
@@ -143,6 +145,13 @@ export async function startInProcessHttpServer(
 
   const handleRequest = async (request: Request): Promise<Response> => {
     const pathname = new URL(request.url).pathname;
+    if (
+      request.method === "GET" &&
+      pathname === EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH &&
+      options.serverId !== undefined
+    ) {
+      return Response.json({ serverId: options.serverId });
+    }
     for (const mounted of mountedRoutes) {
       const { adapter, attachSession, channelName, operations, route } = mounted;
       if (route.method !== request.method) continue;

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { basename, join } from "node:path";
@@ -23,6 +24,8 @@ import {
   seedInstrumentationProviders,
   shutdownInstrumentationProviders,
 } from "#instrumentation/providers.js";
+import { EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH } from "#protocol/routes.js";
+import { DevelopmentServerState } from "#internal/nitro/host/dev-server-state.js";
 import type {
   DevelopmentServer,
   DevelopmentServerHandle,
@@ -143,9 +146,33 @@ export function createInProcessDevelopmentServer(
   let devHandle: InProcessDevHandle | undefined;
   let httpServer: InProcessHttpServerHandle | undefined;
   let restoreBaseUrl: (() => void) | undefined;
+  const serverState = new DevelopmentServerState({ appRoot });
+  const serverId = randomUUID();
 
   return {
     async start(): Promise<DevelopmentServerHandle> {
+      const existing = await serverState.read();
+      if (existing !== undefined) {
+        let alive = false;
+        try {
+          process.kill(existing.pid, 0);
+          const probe = await fetch(new URL(EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH, existing.url), {
+            signal: AbortSignal.timeout(1_500),
+          });
+          if (probe.ok) {
+            const body = (await probe.json()) as { readonly serverId?: unknown };
+            alive = body.serverId === existing.id;
+          }
+        } catch {
+          alive = false;
+        }
+        if (alive) {
+          throw new Error(
+            `A dev server is already running for this app at ${existing.url} (pid ${existing.pid}).`,
+          );
+        }
+        await serverState.remove().catch(() => undefined);
+      }
       try {
         const dev = await startInProcessDev({
           appRoot,
@@ -163,7 +190,9 @@ export function createInProcessDevelopmentServer(
           getAgent: () => dev.watched.agent,
           host: options.host,
           port: options.port,
+          serverId,
         });
+        await serverState.write({ id: serverId, pid: process.pid, url: httpServer.url });
         const previousBaseUrl = process.env.WORKFLOW_LOCAL_BASE_URL;
         const previousPort = process.env.PORT;
         process.env.WORKFLOW_LOCAL_BASE_URL = httpServer.url;
@@ -182,6 +211,7 @@ export function createInProcessDevelopmentServer(
       } catch (error) {
         restoreBaseUrl?.();
         restoreBaseUrl = undefined;
+        await serverState.remove().catch(() => undefined);
         await httpServer?.close().catch(() => undefined);
         await devHandle?.close().catch(() => undefined);
         httpServer = undefined;
@@ -192,6 +222,7 @@ export function createInProcessDevelopmentServer(
     async close(): Promise<void> {
       restoreBaseUrl?.();
       restoreBaseUrl = undefined;
+      await serverState.remove().catch(() => undefined);
       await httpServer?.close();
       await devHandle?.close();
     },

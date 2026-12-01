@@ -41,14 +41,34 @@ export interface DurableHost {
   readonly subscriptions: SubscriptionOwners;
 }
 
+export interface InProcessRunRecord {
+  readonly attributes: Readonly<Record<string, string>>;
+  readonly createdAt: Date;
+  readonly expiredAt?: Date;
+  readonly runId: string;
+  readonly status: "completed" | "running";
+}
+
 interface Hosts {
   readonly routes: Set<HostedRoute>;
+  readonly runs: Map<string, () => InProcessRunRecord>;
   readonly streams: Map<string, SessionLineStore>;
   durable?: DurableHost;
 }
 
 function hosts(): Hosts {
-  return eveGlobal("eve.hosts", () => ({ routes: new Set(), streams: new Map() }));
+  return eveGlobal("eve.hosts", () => ({ routes: new Set(), runs: new Map(), streams: new Map() }));
+}
+
+export function registerInProcessRun(runId: string, read: () => InProcessRunRecord): () => void {
+  hosts().runs.set(runId, read);
+  return () => {
+    if (hosts().runs.get(runId) === read) hosts().runs.delete(runId);
+  };
+}
+
+export function readInProcessRun(runId: string): InProcessRunRecord | undefined {
+  return hosts().runs.get(runId)?.();
 }
 
 export function registerHost(route: HostedRoute): () => void {

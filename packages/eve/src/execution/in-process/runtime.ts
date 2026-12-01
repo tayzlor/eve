@@ -7,7 +7,7 @@ import type {
   SessionCommand,
   SessionCommandResult,
 } from "#channel/types.js";
-import { registerSessionLineStore } from "#execution/hosts.js";
+import { registerInProcessRun, registerSessionLineStore } from "#execution/hosts.js";
 import { prepareInitialEntry, type SessionRuntimeConfig } from "#execution/initial-entry.js";
 import {
   readSessionEventHistory,
@@ -24,6 +24,7 @@ import type {
   SessionTimeoutControl,
   SessionTimeoutInput,
 } from "#execution/session/timeout-control.js";
+import { buildInvocationAttributes } from "#internal/invocation/metadata.js";
 import { holdSessionAgent } from "#runtime/sessions/session-agent.js";
 import { createUlid } from "#shared/ulid.js";
 import { createInProcessHost, type InProcessHost, type InProcessHostOptions } from "./host.js";
@@ -70,10 +71,21 @@ function runtimeOn(host: InProcessHost, config: SessionRuntimeConfig): InProcess
   const bootEntry = async (
     entry: Omit<InitialWorkflowEntryInput, "ownerDeploymentId">,
     continuationToken: string | undefined,
+    attributes: Readonly<Record<string, string>> = {},
   ): Promise<{ readonly sessionId: string; readonly claimedContinuation: boolean }> => {
     const sessionId = `session_${createUlid()}`;
+    const createdAt = new Date();
     const sessionWritable = lines.open(sessionId);
     host.onDispose(registerSessionLineStore(sessionId, lines));
+    let completed = false;
+    host.onDispose(
+      registerInProcessRun(sessionId, () => ({
+        attributes,
+        createdAt,
+        runId: sessionId,
+        status: completed ? "completed" : "running",
+      })),
+    );
     const boot = await bootInitialOwner(
       { ...entry, ownerDeploymentId: host.deploymentId },
       sessionId,
@@ -102,6 +114,7 @@ function runtimeOn(host: InProcessHost, config: SessionRuntimeConfig): InProcess
     );
     running.set(sessionId, session);
     void session.finally(() => {
+      completed = true;
       running.delete(sessionId);
       if (entry.retention === 0) {
         const timer = setTimeout(() => lines.expire(sessionId), 50);
@@ -114,7 +127,11 @@ function runtimeOn(host: InProcessHost, config: SessionRuntimeConfig): InProcess
   return {
     async createSession(input: RunInput): Promise<RunHandle> {
       const prepared = await prepareInitialEntry(config, input);
-      const started = await startEntry(prepared.entry, input.continuationToken);
+      const attributes =
+        input.externalInvocation === undefined
+          ? {}
+          : buildInvocationAttributes(input.externalInvocation);
+      const started = await bootEntry(prepared.entry, input.continuationToken, attributes);
       const delivery = prepared.input.delivery;
       if (!started.claimedContinuation) {
         return {
