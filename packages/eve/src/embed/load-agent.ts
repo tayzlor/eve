@@ -11,7 +11,11 @@ import {
   defineAgent as defineCodeAgent,
 } from "#definitions/code-agent.js";
 import { eve } from "#definitions/defaults.js";
-import { dynamicSubagentDefinitionOf, subagentNodeId } from "#definitions/delegation.js";
+import {
+  dynamicSubagentDefinitionOf,
+  hiddenSubagentDefinitionOf,
+  subagentNodeId,
+} from "#definitions/delegation.js";
 import { hookDefinition } from "#definitions/hooks.js";
 import { instructionsDefinition, type StaticInstruction } from "#definitions/instructions.js";
 import type { Definition } from "#definitions/definition.js";
@@ -95,7 +99,7 @@ async function agentOf(
     );
   }
   const config = loadedConfig.kind === "static" ? loadedConfig.config : undefined;
-  if (config?.tool !== undefined && config.tool !== true) {
+  if (config?.tool !== undefined && config.tool !== true && config.tool !== false) {
     throw new Error(
       `${where(manifest)}: "tool: ${JSON.stringify(config.tool)}" needs the agent's build: an agent defined in code exposes each subagent as a tool.`,
     );
@@ -111,7 +115,13 @@ async function agentOf(
     for (const subagent of sourceManifest.subagents) {
       const loadedSubagent = await loadSubagent(subagent.manifest, subagent.subagentId, options);
       if (loadedSubagent.kind === "static") {
-        subagents[subagent.subagentId] = loadedSubagent.agent;
+        if (loadedSubagent.hidden) {
+          dynamicSubagentDefinitions.push(
+            hiddenSubagentDefinitionOf(subagent.subagentId, loadedSubagent.agent),
+          );
+        } else {
+          subagents[subagent.subagentId] = loadedSubagent.agent;
+        }
       } else {
         dynamicSubagentDefinitions.push(
           dynamicSubagentDefinitionOf(
@@ -206,6 +216,7 @@ async function agentOf(
     }
   }
   const definition: CodeAgentDefinition = {
+    compaction: config?.compaction,
     connections,
     definitions: [...defaultDefinitions, ...instructionDefinitions, ...dynamicSubagentDefinitions],
     description: config?.description,
@@ -341,7 +352,7 @@ async function loadSubagent(
   name: string,
   options: LoadAgentOptions & { readonly appRoot: string },
 ): Promise<
-  | { readonly kind: "static"; readonly agent: SessionAgent }
+  | { readonly kind: "static"; readonly agent: SessionAgent; readonly hidden: boolean }
   | {
       readonly kind: "dynamic";
       readonly agent: SessionAgent;
@@ -357,7 +368,7 @@ async function loadSubagent(
   if (loadedConfig.kind === "dynamic") {
     return { agent, evaluate: loadedConfig.evaluate, kind: "dynamic" };
   }
-  return { agent, kind: "static" };
+  return { agent, hidden: loadedConfig.config.tool === false, kind: "static" };
 }
 
 type LoadedConfig =

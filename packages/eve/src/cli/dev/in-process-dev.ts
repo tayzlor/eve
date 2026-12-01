@@ -51,6 +51,7 @@ export interface StartInProcessDevOptions {
   readonly appRoot: string;
   readonly agentRoot?: string;
   readonly developmentExtensions?: DevelopmentExtensionSelection;
+  readonly instrumentation?: boolean;
   readonly interactiveClient?: boolean;
   readonly onReload?: (event: WatchAgentReloadEvent) => void;
   readonly onError?: (error: unknown, changedPath?: string) => void;
@@ -89,13 +90,17 @@ export async function startInProcessDev(
       onReload: options.onReload,
       sandbox,
     });
-    await loadInProcessInstrumentation(
-      options.appRoot,
-      agentRoot,
-      watched.agent.name ?? watched.agent.id,
-    );
+    if (options.instrumentation === true) {
+      await loadInProcessInstrumentation(
+        options.appRoot,
+        agentRoot,
+        watched.agent.name ?? watched.agent.id,
+      );
+    }
   } catch (error) {
-    await shutdownInstrumentationProviders().catch(() => undefined);
+    if (options.instrumentation === true) {
+      await shutdownInstrumentationProviders().catch(() => undefined);
+    }
     restoreDevEnv();
     throw error;
   }
@@ -125,7 +130,9 @@ export async function startInProcessDev(
       sessions.clear();
       await Promise.allSettled(open.map((session) => session.close()));
       await watched.close();
-      await shutdownInstrumentationProviders().catch(() => undefined);
+      if (options.instrumentation === true) {
+        await shutdownInstrumentationProviders().catch(() => undefined);
+      }
       restoreCapability();
       restoreDevEnv();
     },
@@ -146,6 +153,7 @@ export function createInProcessDevelopmentServer(
         const dev = await startInProcessDev({
           appRoot,
           developmentExtensions: options.developmentExtensions,
+          instrumentation: true,
           interactiveClient: false,
         });
         devHandle = dev;

@@ -336,6 +336,7 @@ export function registerDevelopmentCommand(input: {
         const { startInProcessDev } = await import("./in-process-dev.js");
         const inProcess = await startInProcessDev({
           appRoot: applicationContext.root,
+          instrumentation: true,
           interactiveClient: true,
           ...(options.defaultExtensions === false
             ? { developmentExtensions: noDevelopmentExtensions() }

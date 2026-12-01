@@ -96,7 +96,10 @@ function runtimeOn(host: InProcessHost, config: SessionRuntimeConfig): InProcess
     running.set(sessionId, session);
     void session.finally(() => {
       running.delete(sessionId);
-      if (entry.retention === 0) lines.expire(sessionId);
+      if (entry.retention === 0) {
+        const timer = setTimeout(() => lines.expire(sessionId), 50);
+        timer.unref?.();
+      }
     });
     return { claimedContinuation: true, sessionId };
   };

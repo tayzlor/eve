@@ -53,6 +53,16 @@ export function subagentDefinitionOf(name: string, agent: SessionAgent): Definit
   };
 }
 
+export function hiddenSubagentDefinitionOf(name: string, agent: SessionAgent): Definition {
+  const id = `subagent:${subagentNodeId(name)}`;
+  return {
+    contribute: () => ({}),
+    id,
+    label: `subagents/${name}/agent.ts`,
+    resources: { subagent: { agent, description: agent.description ?? name, name } },
+  };
+}
+
 export function dynamicSubagentDefinitionOf(
   name: string,
   agent: SessionAgent,

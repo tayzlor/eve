@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
@@ -124,13 +124,11 @@ export default defineTool({
       onError: (error) => errors.push(error),
     });
     try {
-      await mkdir(join(app.agentRoot, "subagents/helper"), { recursive: true });
       await writeFile(
-        join(app.agentRoot, "subagents/helper/agent.ts"),
-        `import { defineAgent } from "eve";
-export default defineAgent({ model: "anthropic/claude-sonnet-4-5", tool: false });\n`,
+        join(app.agentRoot, "sandbox.ts"),
+        `export default () => { throw new Error("custom"); };\n`,
       );
-      await watched.reload("subagents/helper/agent.ts");
+      await watched.reload("sandbox.ts");
       expect(errors).toHaveLength(1);
       expect((errors[0] as Error).message).toContain("needs the agent's build");
     } finally {

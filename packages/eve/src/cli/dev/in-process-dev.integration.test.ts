@@ -201,7 +201,7 @@ export default defineTool({
     await writeFile(
       join(app.agentRoot, "subagents/helper/agent.ts"),
       `import { defineAgent } from "eve";
-export default defineAgent({ model: "anthropic/claude-sonnet-4-5", tool: false });\n`,
+export default defineAgent({ model: "anthropic/claude-sonnet-4-5", tool: { name: "custom" } as never });\n`,
     );
 
     await expect(startInProcessDev({ appRoot: app.appRoot })).rejects.toThrow(

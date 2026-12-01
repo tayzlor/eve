@@ -17,6 +17,7 @@ import type { AgentSandbox, SessionAgent } from "#runtime/sessions/session-agent
 import type { ResolvedDynamicDefinition } from "#runtime/types.js";
 import type {
   AgentReasoningDefinition,
+  PublicAgentCompactionDefinition,
   PublicAgentDynamicModelResult,
   PublicAgentModelSelectionDefinition,
   SessionUsageLimit,
@@ -58,6 +59,7 @@ export interface CodeAgentDefinition {
     readonly sessionTimeoutMs?: number | false;
     readonly sessionUsage?: SessionUsageLimit | false;
   };
+  readonly compaction?: PublicAgentCompactionDefinition;
   readonly modelCallsPerStep?: number;
   readonly reasoning?: AgentReasoningDefinition;
   readonly retention?: "default" | 0;
@@ -98,6 +100,7 @@ export function defineAgent(definition: CodeAgentDefinition): SessionAgent {
     sandbox: async () => resolvedSandbox,
     settings: () =>
       settingsOf({
+        compactionThresholdPercent: definition.compaction?.threshold,
         modelCallsPerStep: definition.modelCallsPerStep,
         reasoning: definition.reasoning,
         retention: definition.retention,
@@ -144,7 +147,10 @@ function contentsOf(definition: CodeAgentDefinition): AgentContents {
       subagentDefinitionOf(subName, withSubagentNodeId(subName, subagent)),
     ),
     tools: named(definition.tools).map(([name, tool]) =>
-      toolsDefinition({ logicalPath: `tools/${name}.ts`, slug: name }, evaluateOf(tool)),
+      toolsDefinition(
+        { allowFrameworkTool: true, logicalPath: `tools/${name}.ts`, slug: name },
+        evaluateOf(tool),
+      ),
     ),
   };
 }
