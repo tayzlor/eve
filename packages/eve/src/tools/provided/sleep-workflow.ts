@@ -1,4 +1,4 @@
-import { sleep } from "#compiled/@workflow/core/index.js";
+import { sleep } from "#public/workflow/index.js";
 
 import type { WorkflowToolContext } from "#public/tools/index.js";
 import type { SleepToolInput, SleepToolOutput } from "#tools/provided/sleep.js";

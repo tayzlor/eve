@@ -1,6 +1,21 @@
 import * as sdk from "#internal/workflow/index.js";
 import type { JsonValue } from "#shared/json.js";
 
+interface InProcessWorkflowShim {
+  readonly hasHost: () => boolean;
+  readonly createHook: <T = unknown>(options?: WorkflowHookOptions) => WorkflowHook<T>;
+  readonly createWebhook: (options?: WorkflowWebhookOptions) => WorkflowWebhook;
+  readonly sleep: (duration: string | number | Date) => Promise<void>;
+  readonly getWorkflowMetadata: () => WorkflowMetadata;
+}
+
+function inProcessShim(): InProcessWorkflowShim | undefined {
+  const shim = (globalThis as Record<PropertyKey, unknown>)[
+    Symbol.for("eve.in-process-workflow-shim")
+  ] as InProcessWorkflowShim | undefined;
+  return shim?.hasHost() ? shim : undefined;
+}
+
 /** Options for {@link createHook}. */
 export interface WorkflowHookOptions {
   /** A deterministic token for `resumeHook`; generated when omitted. */
@@ -70,9 +85,10 @@ export interface RetryableError extends Error {
 }
 
 /** Creates a durable hook that a route or step resumes with `resumeHook`. */
-export const createHook = sdk.createHook as <T = unknown>(
-  options?: WorkflowHookOptions,
-) => WorkflowHook<T>;
+export const createHook = ((options?: WorkflowHookOptions) => {
+  const shim = inProcessShim();
+  return shim !== undefined ? shim.createHook(options) : sdk.createHook(options as never);
+}) as <T = unknown>(options?: WorkflowHookOptions) => WorkflowHook<T>;
 
 /** Creates a durable hook resumed by an HTTP request to its `url`. */
 export const createWebhook: {
@@ -80,13 +96,22 @@ export const createWebhook: {
     options: WorkflowWebhookOptions & { respondWith: "manual" },
   ): WorkflowWebhook<WorkflowWebhookRequest>;
   (options?: WorkflowWebhookOptions): WorkflowWebhook;
-} = sdk.createWebhook;
+} = ((options?: WorkflowWebhookOptions) => {
+  const shim = inProcessShim();
+  return shim !== undefined ? shim.createWebhook(options) : sdk.createWebhook(options as never);
+}) as typeof sdk.createWebhook;
 
 /** Suspends the workflow for a duration such as `"1h"`, a number of milliseconds, or until a date. */
-export const sleep = sdk.sleep as (duration: string | number | Date) => Promise<void>;
+export const sleep = ((duration: string | number | Date) => {
+  const shim = inProcessShim();
+  return shim !== undefined ? shim.sleep(duration) : sdk.sleep(duration as never);
+}) as (duration: string | number | Date) => Promise<void>;
 
 /** Returns metadata for the current workflow run. */
-export const getWorkflowMetadata: () => WorkflowMetadata = sdk.getWorkflowMetadata;
+export const getWorkflowMetadata: () => WorkflowMetadata = () => {
+  const shim = inProcessShim();
+  return shim !== undefined ? shim.getWorkflowMetadata() : sdk.getWorkflowMetadata();
+};
 
 /** Returns the current step's id and attempt. Call it inside a `"use step"` function; it throws elsewhere. */
 export const getStepMetadata: () => StepMetadata = sdk.getStepMetadata;

@@ -16,6 +16,7 @@ import type { EveAuthResult } from "#eve-channel/types.js";
 import { createInProcessRouteTools } from "#cli/dev/in-process-route-tools.js";
 import type { AgentInfoResult } from "#client/agent-info-types.js";
 import { createInProcessRuntime } from "#execution/in-process/runtime.js";
+import { dispatchInProcessWebhook } from "#execution/in-process/workflow-shim.js";
 import { createLogger, logError } from "#internal/logging.js";
 import {
   attachAgentInfoRouteResponse,
@@ -101,8 +102,25 @@ export async function startInProcessHttpServer(
       return typeof value === "function" ? value.bind(current) : value;
     },
   });
+  let handleRequest: (request: Request) => Promise<Response> = async () =>
+    Response.json({ error: "Server starting.", ok: false }, { status: 503 });
+  const server = createServer((req, res) => {
+    void serveNodeRequest(req, res, handleRequest);
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, host, () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  const address = server.address() as AddressInfo;
+  const boundHost =
+    address.address === "0.0.0.0" || address.address === "::" ? "127.0.0.1" : address.address;
+  const url = `http://${boundHost}:${address.port}`;
+
   const release = holdSessionAgent(agent);
-  runtime = createInProcessRuntime({ agent: liveAgent });
+  runtime = createInProcessRuntime({ agent: liveAgent }, { callbackBaseUrl: url });
   const to = createCrossChannelToFn(runtime, crossChannelTargets);
   interface MountedRoute {
     readonly adapter: ChannelAdapter;
@@ -143,8 +161,14 @@ export async function startInProcessHttpServer(
     getAgent,
   });
 
-  const handleRequest = async (request: Request): Promise<Response> => {
+  handleRequest = async (request: Request): Promise<Response> => {
     const pathname = new URL(request.url).pathname;
+    const webhookPrefix = "/.well-known/workflow/v1/webhook/";
+    if (pathname.startsWith(webhookPrefix)) {
+      const token = decodeURIComponent(pathname.slice(webhookPrefix.length));
+      const webhookResponse = await dispatchInProcessWebhook(token, request);
+      if (webhookResponse !== undefined) return webhookResponse;
+    }
     if (
       request.method === "GET" &&
       pathname === EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH &&
@@ -227,24 +251,8 @@ export async function startInProcessHttpServer(
     return Response.json({ error: "Not found.", ok: false }, { status: 404 });
   };
 
-  const server = createServer((req, res) => {
-    void serveNodeRequest(req, res, handleRequest);
-  });
-
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(port, host, () => {
-      server.off("error", reject);
-      resolve();
-    });
-  });
-
-  const address = server.address() as AddressInfo;
-  const boundPort = address.port;
-  const url = `http://${host}:${boundPort}`;
-
   return {
-    port: boundPort,
+    port: address.port,
     runtime,
     url,
     async close() {

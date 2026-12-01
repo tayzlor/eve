@@ -10,6 +10,7 @@ import type { RunHook, RunHost } from "#execution/run-host.js";
 import type { ToolStubHost } from "#execution/tool-stub-host.js";
 import { resumeHookWherever } from "#execution/tools/workflow/resume-hook.js";
 import { runWorkflowToolRun } from "#execution/tools/workflow/run.js";
+import { runWithInProcessWorkflowHost } from "./workflow-shim.js";
 import {
   workflowToolRunHookToken,
   type StartWorkflowToolRun,
@@ -132,7 +133,10 @@ export function createInProcessRuns(host: InProcessRunsHost): InProcessRuns {
         host.inboxes.reserve(runId, { token: hookToken }, { keep: KEEP_NOTHING }),
         host.inboxes.reserve(runId, { prefix: runHookPrefix(runId) }, { keep: KEEP_NOTHING }),
       ];
-      run.finished = runWorkflowToolRun(crossed, runHost(runId))
+      const currentRunHost = runHost(runId);
+      run.finished = runWithInProcessWorkflowHost(currentRunHost, () =>
+        runWorkflowToolRun(crossed, currentRunHost),
+      )
         .catch((error: unknown) => {
           logError(log, "workflow tool run failed", error, { runId });
         })

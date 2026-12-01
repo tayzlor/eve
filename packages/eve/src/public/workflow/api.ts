@@ -1,5 +1,20 @@
 import * as runtime from "#internal/workflow/runtime.js";
 
+interface InProcessWorkflowApiShim {
+  readonly hasHost: () => boolean;
+  readonly resumeHook: (token: string, payload: unknown) => Promise<void>;
+  readonly start: (
+    workflow: (...args: unknown[]) => Promise<unknown>,
+    args?: unknown[],
+  ) => Promise<WorkflowRun<unknown>>;
+}
+
+function inProcessApiShim(): InProcessWorkflowApiShim | undefined {
+  return (globalThis as Record<PropertyKey, unknown>)[
+    Symbol.for("eve.in-process-workflow-shim")
+  ] as InProcessWorkflowApiShim | undefined;
+}
+
 /** The lifecycle state of a workflow run. */
 export type WorkflowRunStatus = "pending" | "running" | "completed" | "failed" | "cancelled";
 
@@ -25,12 +40,21 @@ export const start: {
     args: TArgs,
   ): Promise<WorkflowRun<TResult>>;
   <TResult>(workflow: () => Promise<TResult>): Promise<WorkflowRun<TResult>>;
-} = runtime.start;
+} = (async (workflow: (...args: unknown[]) => Promise<unknown>, args?: unknown[]) => {
+  const shim = inProcessApiShim();
+  if (shim?.hasHost()) return await shim.start(workflow, args);
+  return await runtime.start(workflow as never, args as never);
+}) as typeof runtime.start;
 
 /** Returns a handle to an existing run without reading it. */
 export const getRun: <T = unknown>(runId: string) => WorkflowRun<T> = runtime.getRun;
 
 /** Delivers a payload to the hook with this token; resolves once the payload is persisted. */
 export async function resumeHook<T = unknown>(token: string, payload: T): Promise<void> {
+  const shim = inProcessApiShim();
+  if (shim !== undefined) {
+    await shim.resumeHook(token, payload);
+    return;
+  }
   await runtime.resumeHook(token, payload);
 }
