@@ -2,7 +2,7 @@ import type { ApprovalPrompt } from "#approval/definition.js";
 import { contextStorage } from "#context/container.js";
 import { steeredModelCall, turnSteeredMessage } from "#runtime/connections/identity-hold.js";
 import { AuthKey, SessionIdKey, SessionTraceSeedKey } from "#context/keys.js";
-import { installedDurableHost } from "#execution/hosts.js";
+import { installedSubscriptionOwners } from "#execution/hosts.js";
 import { principalOf } from "#execution/session/principal.js";
 import { channelEventKey, channelSubscriptionId } from "#runtime/subscriptions/keys.js";
 import {
@@ -97,7 +97,7 @@ export function stopSubscriptionEntry(gate: ConnectionSubscriptionGate): Harness
 
 export async function connectionOfSubscription(id: unknown): Promise<string | undefined> {
   if (typeof id !== "string") return undefined;
-  const found = await installedDurableHost()?.subscriptions?.find(id);
+  const found = await installedSubscriptionOwners()?.find(id);
   return found?.binding.source.kind === "connection" ? found.binding.source.name : undefined;
 }
 
@@ -132,7 +132,7 @@ function idSchema() {
 }
 
 function owners() {
-  const host = installedDurableHost()?.subscriptions;
+  const host = installedSubscriptionOwners();
   if (host === undefined)
     throw new Error("Subscriptions are not supported on this host. Run from a deployed agent.");
   return host;

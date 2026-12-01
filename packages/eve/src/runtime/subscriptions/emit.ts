@@ -1,4 +1,4 @@
-import { installedDurableHost } from "#execution/hosts.js";
+import { installedSubscriptionOwners } from "#execution/hosts.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import {
   checkEventInput,
@@ -24,7 +24,7 @@ export function createEmitChannelEventFn(
         `Channel "${channelName}" does not declare the event "${event}", so nobody could subscribe to it.${closestEventsHint(event, events)}`,
       );
     const scope = await checkEventInput(definition, input);
-    const owners = installedDurableHost()?.subscriptions;
+    const owners = installedSubscriptionOwners();
     if (owners === undefined)
       throw new Error("Subscriptions are not supported on this host. Run from a deployed agent.");
     return owners.emit(

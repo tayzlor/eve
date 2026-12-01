@@ -201,7 +201,16 @@ export function createInProcessDevelopmentServer(
         });
         devHandle = dev;
         const currentRevision = async () => `${await dev.watched.agent.revision()}:${generation}`;
-        const channels = await loadAuthoredChannels(appRoot, join(appRoot, "agent"));
+        const compiledChannels = dev.watched.agent.compiled?.resolvedAgent.channels ?? [];
+        const channels: Record<string, CompiledChannel> = {};
+        for (const entry of compiledChannels) {
+          if (entry.definition !== undefined && isCompiledChannel(entry.definition)) {
+            if (entry.name !== "eve") {
+              setChannelInstrumentationKind(entry.definition, `channel:${entry.name}`);
+            }
+            channels[entry.name] = entry.definition;
+          }
+        }
         httpServer = await startInProcessHttpServer({
           agent: dev.watched.agent,
           agentInfo: dev.initialAgentInfo,
@@ -267,41 +276,6 @@ export function createInProcessDevelopmentServer(
 }
 
 const INSTRUMENTATION_EXT = /\.(ts|mts|cts|js|mjs|cjs)$/;
-
-async function loadAuthoredChannels(
-  appRoot: string,
-  agentRoot: string,
-): Promise<Record<string, CompiledChannel>> {
-  const dir = join(agentRoot, "channels");
-  let entries: string[];
-  try {
-    entries = (await readdir(dir)).filter((name) => INSTRUMENTATION_EXT.test(name)).sort();
-  } catch {
-    return {};
-  }
-  const channels: Record<string, CompiledChannel> = {};
-  for (const file of entries) {
-    const channelName = file.replace(INSTRUMENTATION_EXT, "");
-    const entryPath = join(dir, file);
-    let mod: Record<string, unknown>;
-    try {
-      mod = (await import(pathToFileURL(entryPath).href)) as Record<string, unknown>;
-    } catch {
-      mod = await importReloadableModule({
-        appRoot,
-        cacheBust: `channel-${channelName}`,
-        entryPath,
-      });
-    }
-    if (isCompiledChannel(mod.default)) {
-      if (channelName !== "eve") {
-        setChannelInstrumentationKind(mod.default, `channel:${channelName}`);
-      }
-      channels[channelName] = mod.default;
-    }
-  }
-  return channels;
-}
 
 async function loadInProcessInstrumentation(
   appRoot: string,

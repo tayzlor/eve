@@ -19,8 +19,10 @@ import type { EveAuthResult } from "#eve-channel/types.js";
 import { createInProcessRouteTools } from "#cli/dev/in-process-route-tools.js";
 import type { AgentInfoResult } from "#client/agent-info-types.js";
 import { resolveRemoteAgentStreamHeaders } from "#execution/agent-sessions/remote.js";
+import { registerInProcessSubscriptions } from "#execution/hosts.js";
 import { createInProcessRuntime } from "#execution/in-process/runtime.js";
 import { passThroughBoundary } from "#execution/in-process/step-boundary.js";
+import { createInProcessSubscriptionOwners } from "#execution/in-process/subscriptions.js";
 import { dispatchInProcessWebhook } from "#execution/in-process/workflow-shim.js";
 import { createLogger, logError } from "#internal/logging.js";
 import { EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH } from "#protocol/routes.js";
@@ -124,6 +126,8 @@ export async function startInProcessHttpServer(
     { agent: liveAgent },
     { callbackBaseUrl: url, stepBoundary: passThroughBoundary },
   );
+  const subscriptions = createInProcessSubscriptionOwners({ runtime });
+  const unregisterSubscriptions = registerInProcessSubscriptions(subscriptions.owners);
   const to = createCrossChannelToFn(runtime, crossChannelTargets);
   interface MountedRoute {
     readonly adapter: ChannelAdapter;
@@ -186,8 +190,15 @@ export async function startInProcessHttpServer(
             : Response.json({ error: "No inspection payload.", ok: false }, { status: 404 }),
         agentName: agent.name ?? agent.id,
         compiledArtifactsSource: () => {
-          throw new Error("Compiled artifacts are not available in in-process dev mode.");
+          const source = getAgent().compiled?.compiledArtifactsSource;
+          if (source === undefined) {
+            throw new Error("Compiled artifacts are not available in in-process dev mode.");
+          }
+          return source;
         },
+        ...(mounted.channel.catalog !== undefined && {
+          subscriptionCatalog: mounted.channel.catalog,
+        }),
         deliverySource: {
           channelKind: getChannelInstrumentationKind(mounted.channel) ?? adapter.kind,
           channelName,
@@ -234,6 +245,8 @@ export async function startInProcessHttpServer(
         server.closeAllConnections?.();
         server.close(() => resolve());
       });
+      unregisterSubscriptions();
+      subscriptions.close();
       await runtime.dispose();
       release();
     },

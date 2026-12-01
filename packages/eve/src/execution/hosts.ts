@@ -55,6 +55,7 @@ interface Hosts {
   readonly runs: Map<string, () => InProcessRunRecord>;
   readonly streams: Map<string, SessionLineStore>;
   durable?: DurableHost;
+  subscriptions?: SubscriptionOwners;
 }
 
 function hosts(): Hosts {
@@ -116,6 +117,22 @@ function durableHostFor(id: string): DurableHost {
 
 export function installedDurableHost(): DurableHost | undefined {
   return hosts().durable;
+}
+
+export function registerInProcessSubscriptions(owners: SubscriptionOwners): () => void {
+  const registry = hosts();
+  const previous = registry.subscriptions;
+  registry.subscriptions = owners;
+  return () => {
+    if (registry.subscriptions === owners) {
+      registry.subscriptions = previous;
+    }
+  };
+}
+
+export function installedSubscriptionOwners(): SubscriptionOwners | undefined {
+  const registry = hosts();
+  return registry.subscriptions ?? registry.durable?.subscriptions;
 }
 
 export function sessionSignInCallbacks(sessionId: string): SignInCallbacks | undefined {
