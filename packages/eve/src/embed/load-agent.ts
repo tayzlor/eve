@@ -8,10 +8,13 @@ import {
 } from "#compiler/development-extensions.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#compiler/manifest.js";
 import { DEFAULT_AGENT_MODEL_ID } from "#shared/default-agent-model.js";
+import { ContextContainer, contextStorage } from "#context/container.js";
+import { ContextKey } from "#context/key.js";
 import {
   type CodeAgentDefinition,
   defineAgent as defineCodeAgent,
 } from "#definitions/code-agent.js";
+import { connectionDefinition } from "#definitions/connections.js";
 import { eve } from "#definitions/defaults.js";
 import {
   dynamicSubagentDefinitionOf,
@@ -21,6 +24,11 @@ import {
 } from "#definitions/delegation.js";
 import { hookDefinition } from "#definitions/hooks.js";
 import { instructionsDefinition, type StaticInstruction } from "#definitions/instructions.js";
+import { skillDefinition } from "#definitions/skills.js";
+import { toolsDefinition } from "#definitions/tools.js";
+import { readMountedExtensionConfig } from "#public/definitions/extension.js";
+import { ActiveExtensionMountIdKey } from "#public/definitions/state.js";
+import { defineSkill } from "#public/skills/index.js";
 import type { Definition } from "#definitions/definition.js";
 import { discoverAgent } from "#discover/discover-agent.js";
 import { type AgentSourceManifest, type MemorySourceRef, sourcesOf } from "#discover/manifest.js";
@@ -50,6 +58,12 @@ import {
   isWorkflowToolDefinition,
   readWorkflowToolEntryPoints,
 } from "#tools/workflow-definition.js";
+
+const ActiveExtensionConfigKey = new ContextKey<Record<string, unknown>>(
+  "eve.active-extension-config",
+);
+(globalThis as Record<PropertyKey, unknown>)[Symbol.for("eve.read-active-extension-config")] = () =>
+  contextStorage.getStore()?.get(ActiveExtensionConfigKey);
 
 // oxlint-disable-next-line typescript/no-explicit-any -- any tool, whatever its input and output.
 type AnyTool = ToolDefinition<any, any>;
@@ -112,19 +126,31 @@ async function agentOf(
       `${where(manifest)}: "tool: ${JSON.stringify(config.tool)}" needs the agent's build: an agent defined in code exposes each subagent as a tool.`,
     );
   }
+  const mountConfigs = new Map<string, Record<string, unknown>>();
   for (const extension of manifest.extensions) {
-    await importExport(manifest, extension, options.appRoot, options.cacheBust);
+    const mounted = await importExport(manifest, extension, options.appRoot, options.cacheBust);
+    const mountConfig = readMountedExtensionConfig(mounted);
+    if (mountConfig !== undefined) {
+      const extKey =
+        /^extensions\/([^/]+)\/extension\.[^/]+$/.exec(extension.logicalPath)?.[1] ??
+        slugOf(extension);
+      mountConfigs.set(extKey, mountConfig);
+    }
   }
   const scopedSources: readonly {
+    readonly config?: Record<string, unknown>;
     readonly manifest: AgentSourceManifest;
     readonly namespace?: string;
   }[] = [
-    ...manifest.resolvedExtensions.flatMap((mount) => [
-      { manifest: mount.manifest, namespace: mount.namespace },
-      ...(mount.overrides !== undefined
-        ? [{ manifest: mount.overrides, namespace: mount.namespace }]
-        : []),
-    ]),
+    ...manifest.resolvedExtensions.flatMap((mount) => {
+      const mountConfig = mountConfigs.get(mount.namespace);
+      return [
+        { config: mountConfig, manifest: mount.manifest, namespace: mount.namespace },
+        ...(mount.overrides !== undefined
+          ? [{ config: mountConfig, manifest: mount.overrides, namespace: mount.namespace }]
+          : []),
+      ];
+    }),
     { manifest },
   ];
   const sources = scopedSources.map((entry) => entry.manifest);
@@ -194,27 +220,124 @@ async function agentOf(
     SkillDefinition | ((ctx: DynamicContext) => Promise<SkillDefinition | null>)
   > = {};
   const tools: Record<string, (ctx: DynamicContext) => Promise<AnyTool | null>> = {};
-  for (const { manifest: sourceManifest, namespace } of scopedSources) {
+  const extensionDefinitions: Definition[] = [];
+  const withMountScope = async <T>(
+    mountId: string | undefined,
+    mountConfig: Record<string, unknown> | undefined,
+    fn: () => Promise<T> | T,
+  ): Promise<T> => {
+    if (mountId === undefined && mountConfig === undefined) return await fn();
+    const current = contextStorage.getStore();
+    if (current !== undefined) {
+      const scoped = new Proxy(current, {
+        get(target, prop, receiver) {
+          if (prop === "get") {
+            return (key: unknown) => {
+              if (key === ActiveExtensionConfigKey && mountConfig !== undefined) return mountConfig;
+              if (key === ActiveExtensionMountIdKey && mountId !== undefined) return mountId;
+              return target.get(key as never);
+            };
+          }
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      return await contextStorage.run(scoped, fn);
+    }
+    const container = new ContextContainer();
+    if (mountConfig !== undefined)
+      container.setVirtualContext(ActiveExtensionConfigKey, mountConfig);
+    if (mountId !== undefined) container.setVirtualContext(ActiveExtensionMountIdKey, mountId);
+    return await contextStorage.run(container, fn);
+  };
+  const wrapToolWithMountScope = (
+    tool: AnyTool | null,
+    mountId: string | undefined,
+    mountConfig: Record<string, unknown> | undefined,
+  ): AnyTool | null => {
+    if (tool === null || (mountId === undefined && mountConfig === undefined)) return tool;
+    if (typeof tool === "object" && "execute" in tool && typeof tool.execute === "function") {
+      const originalExecute = tool.execute;
+      return {
+        ...tool,
+        execute: (...args: unknown[]) =>
+          withMountScope(mountId, mountConfig, () =>
+            (originalExecute as (...a: unknown[]) => unknown)(...args),
+          ),
+      };
+    }
+    return tool;
+  };
+  for (const { config: mountConfig, manifest: sourceManifest, namespace } of scopedSources) {
+    const extCacheBust =
+      namespace === undefined
+        ? options.cacheBust
+        : `${options.cacheBust ?? "init"}:ext:${namespace}`;
     for (const source of sourcesOf(sourceManifest, "connection")) {
-      connections[namespaced(namespace, source.connectionName)] = lazy<unknown>(
-        sourceManifest,
-        source,
-        options.appRoot,
-        options.cacheBust,
-      );
+      const evaluate = lazy<unknown>(sourceManifest, source, options.appRoot, extCacheBust);
+      if (namespace !== undefined) {
+        extensionDefinitions.push(
+          connectionDefinition({
+            evaluate: (ctx) => withMountScope(namespace, mountConfig, () => evaluate(ctx)),
+            extensionNamespace: namespace,
+            kind: "connection",
+            logicalPath: source.logicalPath,
+            slug: namespaced(namespace, source.connectionName),
+            sourceId: source.sourceId,
+            sourceKind: "module",
+          }),
+        );
+      } else {
+        connections[source.connectionName] = evaluate;
+      }
     }
     for (const source of sourcesOf(sourceManifest, "skill")) {
-      if (source.sourceKind === "markdown") {
-        skills[namespaced(namespace, slugOf(source))] = source.definition;
+      if (namespace !== undefined) {
+        const slug =
+          source.sourceKind === "markdown" || source.sourceKind === "module"
+            ? slugOf(source)
+            : source.name;
+        const evaluate =
+          source.sourceKind === "markdown"
+            ? async () => defineSkill({ ...source.definition })
+            : source.sourceKind === "module"
+              ? async (ctx: DynamicContext) => {
+                  const value = await withMountScope(namespace, mountConfig, () =>
+                    lazy<unknown>(sourceManifest, source, options.appRoot, extCacheBust)(ctx),
+                  );
+                  if (value === null || value === undefined) return null;
+                  return typeof value === "object" && "content" in value
+                    ? defineSkill({ ...(value as SkillDefinition) })
+                    : value;
+                }
+              : async () =>
+                  defineSkill({
+                    content: source.content,
+                    deferred: source.deferred,
+                    description: source.description,
+                  });
+        extensionDefinitions.push(
+          skillDefinition({
+            evaluate,
+            extensionNamespace: namespace,
+            kind: "skill",
+            logicalPath: source.logicalPath,
+            slug: namespaced(namespace, slug),
+            sourceId: source.sourceId,
+            sourceKind: "module",
+          }),
+        );
+      } else if (source.sourceKind === "markdown") {
+        skills[slugOf(source)] = source.definition;
       } else if (source.sourceKind === "module") {
-        skills[namespaced(namespace, slugOf(source))] = lazy<SkillDefinition | null>(
+        skills[slugOf(source)] = lazy<SkillDefinition | null>(
           sourceManifest,
           source,
           options.appRoot,
           options.cacheBust,
         );
       } else {
-        skills[namespaced(namespace, source.name)] = {
+        skills[source.name] = {
           content: source.content,
           deferred: source.deferred,
           description: source.description,
@@ -222,18 +345,49 @@ async function agentOf(
       }
     }
     for (const source of sourcesOf(sourceManifest, "tool")) {
-      tools[namespaced(namespace, toolSlugOf(source))] = lazyTool(
-        sourceManifest,
-        source,
-        options.appRoot,
-        options.cacheBust,
-      );
+      const evaluate = lazyTool(sourceManifest, source, options.appRoot, extCacheBust);
+      if (namespace !== undefined) {
+        extensionDefinitions.push(
+          toolsDefinition(
+            {
+              allowFrameworkTool: true,
+              extensionNamespace: namespace,
+              logicalPath: source.logicalPath,
+              slug: namespaced(namespace, toolSlugOf(source)),
+            },
+            async (ctx) => {
+              const value = await withMountScope(namespace, mountConfig, () => evaluate(ctx));
+              if (value === null || value === undefined) return null;
+              if (
+                typeof value === "object" &&
+                !("execute" in value) &&
+                !isWorkflowToolDefinition(value)
+              ) {
+                return Object.fromEntries(
+                  Object.entries(value as Record<string, AnyTool | null>).map(([k, v]) => [
+                    k,
+                    wrapToolWithMountScope(v, namespace, mountConfig),
+                  ]),
+                );
+              }
+              return wrapToolWithMountScope(value, namespace, mountConfig);
+            },
+          ),
+        );
+      } else {
+        tools[toolSlugOf(source)] = evaluate;
+      }
     }
   }
   const definition: CodeAgentDefinition = {
     compaction: config?.compaction,
     connections,
-    definitions: [...defaultDefinitions, ...instructionDefinitions, ...dynamicSubagentDefinitions],
+    definitions: [
+      ...defaultDefinitions,
+      ...instructionDefinitions,
+      ...dynamicSubagentDefinitions,
+      ...extensionDefinitions,
+    ],
     description: config?.description,
     files:
       hooks.length === 0 && memory.length === 0

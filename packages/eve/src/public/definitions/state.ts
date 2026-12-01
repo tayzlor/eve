@@ -18,6 +18,8 @@ export interface StateHandle<T> {
 
 const RESERVED_STATE_NAME_PREFIXES = ["eve.", "eve:mount."] as const;
 
+export const ActiveExtensionMountIdKey = new ContextKey<string>("eve.active-extension-mount-id");
+
 /**
  * Creates a typed, named state slot backed by a durable `ContextKey`.
  * `initial()` produces the value on first access within a context.
@@ -49,7 +51,7 @@ export function defineState<T>(name: string, initial: () => T): StateHandle<T> {
       `defineState() name "${name}" uses the reserved "${reserved}" prefix. Use an application-owned namespace instead.`,
     );
   }
-  return createStateHandle(name, initial);
+  return createStateHandle(name, initial, true);
 }
 
 export function defineMountedState<T>(
@@ -64,18 +66,36 @@ export function mountedStateKeyName(mountId: string, name: string): string {
   return `eve:mount.v1:${encodeURIComponent(mountId)}:${encodeURIComponent(name)}`;
 }
 
-function createStateHandle<T>(name: string, initial: () => T): StateHandle<T> {
+function createStateHandle<T>(
+  name: string,
+  initial: () => T,
+  scopedByActiveMount = false,
+): StateHandle<T> {
   const key = new ContextKey<T>(name);
+  const mountedKeys = new Map<string, ContextKey<T>>();
+  const activeKey = (ctx: AlsContext): ContextKey<T> => {
+    if (!scopedByActiveMount) return key;
+    const mountId = ctx.get(ActiveExtensionMountIdKey);
+    if (mountId === undefined) return key;
+    let mounted = mountedKeys.get(mountId);
+    if (mounted === undefined) {
+      mounted = new ContextKey<T>(mountedStateKeyName(mountId, name));
+      mountedKeys.set(mountId, mounted);
+    }
+    return mounted;
+  };
 
   return {
     get(): T {
-      return loadStateContext().ensure(key, initial);
+      const ctx = loadStateContext();
+      return ctx.ensure(activeKey(ctx), initial);
     },
 
     update(fn: (current: T) => T): void {
       const ctx = loadStateContext();
-      const current = ctx.ensure(key, initial);
-      ctx.set(key, fn(current));
+      const resolved = activeKey(ctx);
+      const current = ctx.ensure(resolved, initial);
+      ctx.set(resolved, fn(current));
     },
   };
 }
