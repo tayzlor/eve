@@ -4,28 +4,21 @@ import type { AddressInfo } from "node:net";
 import { Readable } from "node:stream";
 
 import type { ChannelAdapter } from "#channel/adapter.js";
-import { createChannelOperations } from "#channel/channel-operations.js";
 import { isCompiledChannel, type CompiledChannel } from "#channel/compiled-channel.js";
 import { createCrossChannelToFn, type CrossChannelTarget } from "#channel/cross-channel-receive.js";
-import type { HttpRouteDefinition, RouteHandlerArgs } from "#channel/routes.js";
-import { createAttachSessionFn } from "#channel/session.js";
+import { createChannelRouteArgs } from "#channel/route-args.js";
+import type { HttpRouteDefinition } from "#channel/routes.js";
 import type { Runtime, SessionAuthContext } from "#channel/types.js";
 import { eveChannel } from "#eve-channel/index.js";
 import { sessionCommandErrorResponse } from "#eve-channel/support.js";
 import type { EveAuthResult } from "#eve-channel/types.js";
 import { createInProcessRouteTools } from "#cli/dev/in-process-route-tools.js";
 import type { AgentInfoResult } from "#client/agent-info-types.js";
+import { resolveRemoteAgentStreamHeaders } from "#execution/agent-sessions/remote.js";
 import { createInProcessRuntime } from "#execution/in-process/runtime.js";
 import { passThroughBoundary } from "#execution/in-process/step-boundary.js";
 import { dispatchInProcessWebhook } from "#execution/in-process/workflow-shim.js";
 import { createLogger, logError } from "#internal/logging.js";
-import {
-  attachAgentInfoRouteResponse,
-  attachHomeRouteMetadata,
-  attachRouteChannelName,
-  attachRouteSessionCreator,
-  attachSkillFileSource,
-} from "#internal/nitro/routes/channel-route-context.js";
 import { EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH } from "#protocol/routes.js";
 import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
 
@@ -128,38 +121,23 @@ export async function startInProcessHttpServer(
   const to = createCrossChannelToFn(runtime, crossChannelTargets);
   interface MountedRoute {
     readonly adapter: ChannelAdapter;
-    readonly attachSession: ReturnType<typeof createAttachSessionFn>;
+    readonly channel: CompiledChannel;
     readonly channelName: string;
-    readonly operations: ReturnType<typeof createChannelOperations>;
     readonly route: HttpRouteDefinition;
   }
   const mountedRoutes: MountedRoute[] = [];
   for (const [name, ch] of Object.entries(allChannels)) {
     const chAdapter: ChannelAdapter = isCompiledChannel(ch) ? ch.adapter : { kind: "http" };
-    const operations = createChannelOperations({
-      adapter: chAdapter,
-      channelName: name,
-      runtime,
-      turnPolicy: ch.turnPolicy,
-    });
-    const attachSession = createAttachSessionFn(runtime, {
-      channelName: name,
-      turnPolicy: ch.turnPolicy,
-    });
     for (const route of ch.routes) {
       if (route.transport === "websocket") continue;
       mountedRoutes.push({
         adapter: chAdapter,
-        attachSession,
+        channel: ch,
         channelName: name,
-        operations,
         route,
       });
     }
   }
-  const unsupported = (what: string) => async (): Promise<never> => {
-    throw new Error(`${what} isn't available on the in-process dev server.`);
-  };
   const routeTools = createInProcessRouteTools({
     agentRoot: options.agentRoot,
     getAgent,
@@ -181,64 +159,42 @@ export async function startInProcessHttpServer(
       return Response.json({ serverId: options.serverId });
     }
     for (const mounted of mountedRoutes) {
-      const { adapter, attachSession, channelName, operations, route } = mounted;
+      const { adapter, channelName, route } = mounted;
       if (route.method !== request.method) continue;
       const params = matchRoute(route, pathname);
       if (params === undefined) continue;
-      const args: RouteHandlerArgs = {
-        attachSession,
-        describe: routeTools.describe,
-        experimental: {
-          subscriptions: {
-            emit: unsupported("Channel subscriptions"),
-          },
+      const args = createChannelRouteArgs({
+        adapter,
+        agent: routeTools,
+        agentInfo: async () =>
+          options.agentInfo !== undefined
+            ? Response.json(options.agentInfo)
+            : Response.json({ error: "No inspection payload.", ok: false }, { status: 404 }),
+        agentName: agent.name ?? agent.id,
+        compiledArtifactsSource: () => {
+          throw new Error("Compiled artifacts are not available in in-process dev mode.");
         },
-        from: operations.from,
-        invokeTool: routeTools.invokeTool,
-        listSkillFiles: routeTools.listSkillFiles,
+        deliverySource: {
+          channelKind: adapter.kind,
+          channelName,
+          requestId: randomUUID(),
+        },
         params,
-        readSkill: routeTools.readSkill,
+        remoteAgentStreamHeaders: async (input) =>
+          await resolveRemoteAgentStreamHeaders({
+            ...input,
+            subagentRegistry: liveAgent.roster({}).remote,
+          }),
         requestIp: null,
-        resolveSession: operations.resolveSession,
+        runtime,
+        ...(routeTools.skillFiles !== undefined && { skillFiles: routeTools.skillFiles }),
         to,
+        turnPolicy: mounted.channel.turnPolicy,
         waitUntil: (task) => {
           void Promise.resolve(task).catch((error: unknown) =>
             logError(log, "in-process dev background task failed", error, { channelName }),
           );
         },
-      };
-      attachRouteChannelName(args, channelName);
-      attachHomeRouteMetadata(args, { agentName: agent.name ?? agent.id });
-      if (routeTools.skillFiles !== undefined) {
-        attachSkillFileSource(args, routeTools.skillFiles);
-      }
-      attachAgentInfoRouteResponse(args, async () =>
-        options.agentInfo !== undefined
-          ? Response.json(options.agentInfo)
-          : Response.json({ error: "No inspection payload.", ok: false }, { status: 404 }),
-      );
-      attachRouteSessionCreator(args, async (input) => {
-        const deliveryId = input.deliveryId ?? input.delivery?.deliveryId ?? randomUUID();
-        const result = await runtime.createSession({
-          ...input,
-          adapter,
-          channelName,
-          delivery:
-            input.delivery ??
-            (input.input.message !== undefined
-              ? {
-                  channelKind: adapter.kind,
-                  channelName,
-                  deliveryId,
-                  requestId: deliveryId,
-                }
-              : undefined),
-          requestId: deliveryId,
-        });
-        return {
-          ...result,
-          deliveryId,
-        };
       });
       try {
         return await route.handler(request, args);
