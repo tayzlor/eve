@@ -39,7 +39,9 @@ import type {
   DevelopmentServerOptions,
 } from "#internal/nitro/host/types.js";
 import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#internal/workflow/development-world-protocol.js";
+import * as RunModule from "#compiled/run/index.js";
 import { installInProcessLocalDevCapability } from "#runtime/local-dev-capability.js";
+import { installWorkflowSandboxModule } from "#shared/workflow-sandbox.js";
 import { codeSandbox } from "#runtime/sandbox/code-sandbox.js";
 import { HostSandbox } from "#sandbox/providers/host.js";
 import type { SessionHandle } from "#shared/session.js";
@@ -73,6 +75,7 @@ export interface StartInProcessDevOptions {
 export async function startInProcessDev(
   options: StartInProcessDevOptions,
 ): Promise<InProcessDevHandle> {
+  installWorkflowSandboxModule(RunModule);
   await loadDevelopmentEnvironmentFiles(options.appRoot);
   const agentRoot = options.agentRoot ?? join(options.appRoot, "agent");
   const sandbox = codeSandbox(HostSandbox.environment({ cwd: options.appRoot }), {
@@ -217,13 +220,21 @@ export function createInProcessDevelopmentServer(
         await serverState.write({ id: serverId, pid: process.pid, url: httpServer.url });
         const previousBaseUrl = process.env.WORKFLOW_LOCAL_BASE_URL;
         const previousPort = process.env.PORT;
+        const previousDevAppRoot = process.env.EVE_DEV_APP_ROOT;
+        const previousDevControlUrl = process.env.EVE_DEV_CONTROL_URL;
         process.env.WORKFLOW_LOCAL_BASE_URL = httpServer.url;
         process.env.PORT = String(httpServer.port);
+        process.env.EVE_DEV_APP_ROOT = appRoot;
+        process.env.EVE_DEV_CONTROL_URL = httpServer.url;
         restoreBaseUrl = () => {
           if (previousBaseUrl === undefined) delete process.env.WORKFLOW_LOCAL_BASE_URL;
           else process.env.WORKFLOW_LOCAL_BASE_URL = previousBaseUrl;
           if (previousPort === undefined) delete process.env.PORT;
           else process.env.PORT = previousPort;
+          if (previousDevAppRoot === undefined) delete process.env.EVE_DEV_APP_ROOT;
+          else process.env.EVE_DEV_APP_ROOT = previousDevAppRoot;
+          if (previousDevControlUrl === undefined) delete process.env.EVE_DEV_CONTROL_URL;
+          else process.env.EVE_DEV_CONTROL_URL = previousDevControlUrl;
         };
         return {
           appRoot,
