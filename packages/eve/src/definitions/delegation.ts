@@ -3,6 +3,7 @@ import { createPreparedWorkflowToolHarnessDefinition } from "#execution/tools/wo
 import type { AgentDefinition } from "#public/definitions/agent.js";
 import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#runtime/graph.js";
+import type { RemoteAgentDefinition } from "#public/definitions/remote-agent.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 import type { PreparedRuntimeTool } from "#runtime/sessions/turn.js";
 import { createPreparedRuntimeSubagentTool } from "#runtime/subagents/registry.js";
@@ -58,6 +59,47 @@ export function subagentDefinitionOf(
   };
 }
 
+export function remoteSubagentDefinitionOf(
+  name: string,
+  remote: RemoteAgentDefinition,
+  options: { readonly deferred?: boolean; readonly hidden?: boolean } = {},
+): Definition {
+  const reservation = eveNamespaceReservation(name);
+  if (reservation !== undefined) {
+    throw new Error(`Subagent "${name}" uses a reserved name. ${reservation}; rename it.`);
+  }
+  const logicalPath = `subagents/${name}.ts`;
+  const id = `subagent:${subagentNodeId(name)}`;
+  if (options.hidden === true) {
+    return {
+      contribute: () => ({}),
+      id,
+      label: logicalPath,
+      resources: { remoteSubagent: { description: remote.description, name, remote } },
+    };
+  }
+  const tool = createPreparedWorkflowToolHarnessDefinition(
+    createPreparedRuntimeSubagentTool({
+      ...(options.deferred === true && { tool: "deferred" as const }),
+      description: remote.description,
+      kind: "remote",
+      logicalPath,
+      name,
+      nodeId: subagentNodeId(name),
+      path: remote.path,
+      sourceId: CODE_SOURCE_ID,
+      sourceKind: "module",
+      url: typeof remote.url === "string" ? remote.url : "",
+    }),
+  );
+  return {
+    contribute: () => ({ tools: () => ({ entries: toolEntries([tool], id) }) }),
+    id,
+    label: logicalPath,
+    resources: { remoteSubagent: { description: remote.description, name, remote } },
+  };
+}
+
 export function hiddenSubagentDefinitionOf(name: string, agent: SessionAgent): Definition {
   const id = `subagent:${subagentNodeId(name)}`;
   return {
@@ -85,14 +127,24 @@ export function dynamicSubagentDefinitionOf(
       tools: async () => {
         const kept = await ctx.keep(async (evaluation) => {
           const resolved = (await evalFn(evaluation)) as AgentDefinition | null | undefined;
-          if (resolved == null) return { value: null };
+          if (resolved == null || resolved.tool === false) return { value: null };
           const description = resolved.description?.trim() || name;
-          return { value: description };
+          return {
+            value: resolved.tool === "deferred" ? { deferred: true, description } : description,
+          };
         });
-        const description = kept?.value;
-        if (typeof description !== "string") return { entries: new Map() };
+        const keptValue = kept?.value;
+        if (keptValue == null) return { entries: new Map() };
+        const description =
+          typeof keptValue === "string"
+            ? keptValue
+            : (keptValue as { readonly description: string }).description;
+        const deferred =
+          typeof keptValue === "object" &&
+          (keptValue as { readonly deferred?: boolean }).deferred === true;
         const tool = createPreparedWorkflowToolHarnessDefinition(
           createPreparedRuntimeSubagentTool({
+            ...(deferred && { tool: "deferred" as const }),
             description,
             kind: "subagent",
             logicalPath,

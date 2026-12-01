@@ -4,6 +4,7 @@ import {
   agentSessionsOver,
   type LocalAgentSessions,
 } from "#execution/agent-sessions/sessions-over.js";
+import { remoteReplyHookToken } from "#execution/callback-hook-tokens.js";
 import { FRAMEWORK_WORKFLOW_BODIES } from "#execution/framework-workflow-bodies.js";
 import type { SessionRuntimeConfig } from "#execution/initial-entry.js";
 import type { RunHook, RunHost } from "#execution/run-host.js";
@@ -25,6 +26,7 @@ import type { InProcessTimers } from "./timers.js";
 const log = createLogger("execution.in-process.runs");
 
 export interface InProcessRunsHost {
+  readonly callbackBaseUrl?: string;
   readonly inboxes: MemoryInboxRegistry;
   readonly stepBoundary: StepBoundary;
   readonly timers: InProcessTimers;
@@ -101,7 +103,20 @@ export function createInProcessRuns(host: InProcessRunsHost): InProcessRuns {
     return {
       runId: () => runId,
       createHook,
-      createRemoteReplyHook: async <T>() => createHook<T>(),
+      createRemoteReplyHook: async <T>() => {
+        const token = remoteReplyHookToken(crypto.randomUUID());
+        const release = host.inboxes.reserve(runId, { token }, { keep: KEEP_NOTHING });
+        const hook = createHook<T>(token);
+        return {
+          claim: () => hook.claim(),
+          async dispose() {
+            release();
+            await hook.dispose();
+          },
+          token: hook.token,
+          [Symbol.asyncIterator]: () => hook[Symbol.asyncIterator](),
+        };
+      },
       sleep: (ms) => host.timers.until(Date.now() + ms),
       resumeHook: async (token, payload, options) =>
         await resumeHookWherever(token, payload, options),
@@ -114,7 +129,10 @@ export function createInProcessRuns(host: InProcessRunsHost): InProcessRuns {
         deliveryId: (kind, sessionId) =>
           `agent-session:${runId}:${String(deliveries++)}:${sessionId}:${kind}`,
         local: localSessions,
-        remote: undefined,
+        remote:
+          host.callbackBaseUrl === undefined
+            ? undefined
+            : { callbackBaseUrl: () => host.callbackBaseUrl! },
       }),
     };
   };

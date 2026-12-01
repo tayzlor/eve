@@ -23,6 +23,7 @@ import {
   toOutputSchema,
   type ToolSchemaSource,
 } from "#tools/schema.js";
+import { readWorkflowProgramOptions } from "#tools/workflow-program-input.js";
 import {
   isWorkflowToolDefinition,
   readWorkflowToolEntryPoints,
@@ -231,14 +232,20 @@ function liveTool(
   };
   if (isWorkflowToolDefinition(entry)) {
     const { entryPoint, workflowId } = compiledWorkflow(source, name, entry);
+    const workflowProgram = readWorkflowProgramOptions(entry);
     return createWorkflowToolHarnessDefinition({
       definition: {
         ...common,
+        ...(workflowProgram !== undefined && { workflowProgram }),
         behavior: {
           availability: [],
           handling: {
             kind: "dispatch",
-            target: { entryPoint, kind: "workflow-tool-call", workflowId },
+            target: {
+              entryPoint,
+              kind: "workflow-tool-call",
+              workflowId,
+            },
           },
         },
       },

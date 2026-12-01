@@ -19,6 +19,7 @@ import { eve } from "#definitions/defaults.js";
 import {
   dynamicSubagentDefinitionOf,
   hiddenSubagentDefinitionOf,
+  remoteSubagentDefinitionOf,
   subagentDefinitionOf,
   subagentNodeId,
 } from "#definitions/delegation.js";
@@ -164,7 +165,14 @@ async function agentOf(
     for (const subagent of sourceManifest.subagents) {
       const subagentName = namespaced(namespace, subagent.subagentId);
       const loadedSubagent = await loadSubagent(subagent.manifest, subagentName, options);
-      if (loadedSubagent.kind === "static") {
+      if (loadedSubagent.kind === "remote") {
+        dynamicSubagentDefinitions.push(
+          remoteSubagentDefinitionOf(subagentName, loadedSubagent.remote, {
+            deferred: loadedSubagent.toolMode === "deferred",
+            hidden: loadedSubagent.toolMode === "hidden",
+          }),
+        );
+      } else if (loadedSubagent.kind === "static") {
         if (loadedSubagent.toolMode === "hidden") {
           dynamicSubagentDefinitions.push(
             hiddenSubagentDefinitionOf(subagentName, loadedSubagent.agent),
@@ -586,6 +594,11 @@ async function loadSubagent(
   options: LoadAgentOptions & { readonly appRoot: string },
 ): Promise<
   | {
+      readonly kind: "remote";
+      readonly remote: import("#public/definitions/remote-agent.js").RemoteAgentDefinition;
+      readonly toolMode: "default" | "deferred" | "hidden";
+    }
+  | {
       readonly kind: "static";
       readonly agent: SessionAgent;
       readonly toolMode: "default" | "deferred" | "hidden";
@@ -597,6 +610,15 @@ async function loadSubagent(
     }
 > {
   const loadedConfig = await configOf(manifest, options.appRoot, options.cacheBust);
+  if (loadedConfig.kind === "remote") {
+    const toolMode =
+      loadedConfig.remote.tool === false
+        ? "hidden"
+        : loadedConfig.remote.tool === "deferred"
+          ? "deferred"
+          : "default";
+    return { kind: "remote", remote: loadedConfig.remote, toolMode };
+  }
   const agent = await agentOf(
     manifest,
     { isRoot: false, name, nodeId: subagentNodeId(name) },
@@ -617,6 +639,10 @@ async function loadSubagent(
 type LoadedConfig =
   | { readonly kind: "static"; readonly config: AgentDefinition }
   | {
+      readonly kind: "remote";
+      readonly remote: import("#public/definitions/remote-agent.js").RemoteAgentDefinition;
+    }
+  | {
       readonly kind: "dynamic";
       readonly evaluate: (ctx: DynamicContext) => Promise<AgentDefinition | null>;
     };
@@ -635,6 +661,16 @@ async function configOf(
     return {
       evaluate: async (ctx) => (await evalFn(ctx)) as AgentDefinition | null,
       kind: "dynamic",
+    };
+  }
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    (value as { readonly kind?: unknown }).kind === "remote"
+  ) {
+    return {
+      kind: "remote",
+      remote: value as import("#public/definitions/remote-agent.js").RemoteAgentDefinition,
     };
   }
   if (!isDefinedAgent(value)) {

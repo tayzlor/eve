@@ -72,12 +72,14 @@ export function defineAgent(definition: CodeAgentDefinition): SessionAgent {
   const { name } = definition;
   const contents = contentsOf(definition);
   const declaredSubagents = collectSubagents(contents);
+  const declaredRemoteSubagents = collectRemoteSubagents(contents);
   const resolvedSandbox = resolveSandbox(definition.sandbox, contents);
   let agent!: SessionAgent;
   const owner: CodeRosterOwner = {
     get agent() {
       return agent;
     },
+    remoteSubagents: declaredRemoteSubagents,
     subagents: declaredSubagents,
   };
   const roster = codeAgentRoster(owner);
@@ -171,6 +173,29 @@ function withSubagentNodeId(name: string, subagent: SessionAgent): SessionAgent 
     ...subagent,
     nodeId: subagentNodeId(name),
   };
+}
+
+function collectRemoteSubagents(contents: AgentContents): ReadonlyMap<
+  string,
+  {
+    readonly description: string;
+    readonly name: string;
+    readonly remote: import("#public/definitions/remote-agent.js").RemoteAgentDefinition;
+  }
+> {
+  const map = new Map<
+    string,
+    {
+      readonly description: string;
+      readonly name: string;
+      readonly remote: import("#public/definitions/remote-agent.js").RemoteAgentDefinition;
+    }
+  >();
+  for (const def of [...contents.definitions, ...contents.subagents]) {
+    const remote = def.resources?.remoteSubagent;
+    if (remote !== undefined) map.set(remote.name, remote);
+  }
+  return map;
 }
 
 function collectSubagents(contents: AgentContents): ReadonlyMap<string, DeclaredCodeSubagent> {

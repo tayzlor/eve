@@ -3,6 +3,7 @@ import {
   InvalidRuntimeModelSelectionError,
   resolveRuntimeModelSelection,
 } from "#runtime/agent/resolve-model.js";
+import type { RemoteAgentDefinition } from "#public/definitions/remote-agent.js";
 import { runtimeNodeId, type SessionAgent } from "#runtime/sessions/session-agent.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { NonRetryableError } from "#shared/run-errors.js";
@@ -17,8 +18,15 @@ export interface DeclaredCodeSubagent {
   readonly name: string;
 }
 
+export interface DeclaredCodeRemoteSubagent {
+  readonly description: string;
+  readonly name: string;
+  readonly remote: RemoteAgentDefinition;
+}
+
 export interface CodeRosterOwner {
   readonly agent: SessionAgent;
+  readonly remoteSubagents?: ReadonlyMap<string, DeclaredCodeRemoteSubagent>;
   readonly subagents: ReadonlyMap<string, DeclaredCodeSubagent>;
 }
 
@@ -37,10 +45,48 @@ export function codeAgentDelegates(
     ...Object.fromEntries(
       [...owner.subagents.values()].map(({ description, name }) => [name, { description }]),
     ),
+    ...Object.fromEntries(
+      [...(owner.remoteSubagents?.values() ?? [])].map(({ description, name }) => [
+        name,
+        { description },
+      ]),
+    ),
   };
 }
 
 export function codeAgentRoster(owner: CodeRosterOwner): AgentRoster {
+  const remoteEntries = [...(owner.remoteSubagents?.values() ?? [])].map(({ name, remote }) => {
+    const nodeId = `subagent:${name}`;
+    return {
+      definition: {
+        ...remote,
+        logicalPath: `subagents/${name}.ts`,
+        name,
+        nodeId,
+        sourceId: "code:agent",
+        sourceKind: "module" as const,
+        get url(): string {
+          return typeof remote.url === "function" ? String(remote.url()) : remote.url;
+        },
+      },
+      name,
+      nodeId,
+    };
+  });
+  const remoteRegistry: AgentRoster["remote"] =
+    remoteEntries.length === 0
+      ? undefined
+      : {
+          dynamicNodeIds: new Set(),
+          dynamicResolvers: [],
+          preparedTools: [],
+          subagentsByName: new Map(
+            remoteEntries.map((entry) => [entry.name, { definition: entry.definition }]),
+          ),
+          subagentsByNodeId: new Map(
+            remoteEntries.map((entry) => [entry.nodeId, { definition: entry.definition }]),
+          ),
+        };
   return {
     childRuntime: (target, runtimeOverrides) => {
       const baseAgent =
@@ -52,20 +98,38 @@ export function codeAgentRoster(owner: CodeRosterOwner): AgentRoster {
             : withModelOverride(baseAgent, runtimeOverrides.model),
       };
     },
-    remoteAgentNames: () => [],
+    ...(remoteRegistry !== undefined && { remote: remoteRegistry }),
+    remoteAgentNames: () => [...(owner.remoteSubagents?.keys() ?? [])],
     resolveAction(callId, input) {
       const name = input.target;
-      const common = { callId, input: agentActionInput(input), name, subagentName: name };
+      const common = { callId, input: agentActionInput(input), name };
       if (isCopy(owner, name)) {
         return {
           ...common,
           description: AGENT_TOOL_DESCRIPTION,
           kind: "subagent-call",
           nodeId: runtimeNodeId(owner.agent),
+          subagentName: name,
+        };
+      }
+      const remote = owner.remoteSubagents?.get(name);
+      if (remote !== undefined) {
+        return {
+          ...common,
+          description: remote.description,
+          kind: "remote-agent-call",
+          nodeId: `subagent:${name}`,
+          remoteAgentName: name,
         };
       }
       const { agent, description } = declared(owner, name);
-      return { ...common, description, kind: "subagent-call", nodeId: runtimeNodeId(agent) };
+      return {
+        ...common,
+        description,
+        kind: "subagent-call",
+        nodeId: runtimeNodeId(agent),
+        subagentName: name,
+      };
     },
     async runtimeOverrides(name, model) {
       try {
@@ -102,10 +166,14 @@ export function codeAgentRoster(owner: CodeRosterOwner): AgentRoster {
       }
     },
     startTarget(action, isRootSession) {
-      if (action.kind !== "subagent-call") {
-        throw new NonRetryableError(
-          `Agent "${owner.agent.id}" has no remote agent "${action.name}".`,
-        );
+      if (action.kind === "remote-agent-call") {
+        const remote = owner.remoteSubagents?.get(action.remoteAgentName);
+        if (remote === undefined) {
+          throw new NonRetryableError(
+            `Agent "${owner.agent.id}" has no remote agent "${action.name}".`,
+          );
+        }
+        return { action, kind: "remote" };
       }
       if (isCopy(owner, action.subagentName)) {
         if (!isRootSession) {

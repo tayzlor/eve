@@ -276,10 +276,16 @@ function matchRoute(
 ): Readonly<Record<string, string>> | undefined {
   const patternParts = route.path.split("/").filter(Boolean);
   const pathParts = pathname.split("/").filter(Boolean);
-  if (patternParts.length !== pathParts.length) return undefined;
   const params: Record<string, string> = {};
   for (let i = 0; i < patternParts.length; i += 1) {
     const expected = patternParts[i]!;
+    if (expected.startsWith("*")) {
+      const rest = pathParts.slice(i).map(decodeURIComponent).join("/");
+      if (rest.length === 0) return undefined;
+      params[expected.slice(1) || "*"] = rest;
+      return params;
+    }
+    if (i >= pathParts.length) return undefined;
     const actual = pathParts[i]!;
     if (expected.startsWith(":")) {
       params[expected.slice(1)] = decodeURIComponent(actual);
@@ -287,7 +293,7 @@ function matchRoute(
       return undefined;
     }
   }
-  return params;
+  return patternParts.length === pathParts.length ? params : undefined;
 }
 
 async function serveNodeRequest(

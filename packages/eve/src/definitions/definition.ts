@@ -29,6 +29,11 @@ export function once<T>(fn: () => T | Promise<T>): () => Promise<T> {
 }
 
 export interface DefinitionResources {
+  readonly remoteSubagent?: {
+    readonly description: string;
+    readonly name: string;
+    readonly remote: import("#public/definitions/remote-agent.js").RemoteAgentDefinition;
+  };
   readonly sandbox?: CodeSandbox;
   readonly subagent?: {
     readonly agent: SessionAgent;
