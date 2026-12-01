@@ -145,6 +145,12 @@ await sandbox.setNetworkPolicy("deny-all");
 return sandbox;
 ```
 
+By default (`{ persist: true }`), `setNetworkPolicy()` updates both the running VM and the sandbox's stored default, so the policy survives when the sandbox stops on idle timeout and resumes between turns. For short-lived credential leases that your broker clears after each command, pass `{ persist: false }` to update only the running VM without changing the stored default:
+
+```ts
+await sandbox.setNetworkPolicy(leasePolicy, { persist: false });
+```
+
 ## Live sandbox name
 
 Sandboxes from `environment.open()` and `ctx.getSandbox(environment)` have a read-only `name`. It identifies the live Vercel Sandbox and stays the same across stop and resume. Use it as `sandboxName` when you create Vercel git-credential-broker grants for that sandbox:
