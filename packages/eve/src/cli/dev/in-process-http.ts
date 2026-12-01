@@ -25,6 +25,7 @@ const log = createLogger("cli.dev.in-process-http");
 
 export interface InProcessHttpServerOptions {
   readonly agent: SessionAgent;
+  readonly getAgent?: () => SessionAgent;
   readonly caller?: SessionAuthContext;
   readonly host?: string;
   readonly port?: number;
@@ -51,9 +52,20 @@ export async function startInProcessHttpServer(
     principalType: "user",
     subject: "local-developer",
   };
+  const getAgent = options.getAgent ?? (() => agent);
+  const liveAgent =
+    options.getAgent === undefined
+      ? agent
+      : new Proxy(agent, {
+          get(_target, prop) {
+            const current = getAgent();
+            const value = Reflect.get(current, prop, current);
+            return typeof value === "function" ? value.bind(current) : value;
+          },
+        });
   const channelName = "eve";
   const release = holdSessionAgent(agent);
-  const runtime = createInProcessRuntime({ agent });
+  const runtime = createInProcessRuntime({ agent: liveAgent });
   const channel = eveChannel({
     auth: async (): Promise<EveAuthResult> => ({ ...caller, allowAgentInfo: true }),
   });

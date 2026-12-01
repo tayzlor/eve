@@ -42,6 +42,7 @@ export interface StartInProcessDevOptions {
   readonly appRoot: string;
   readonly agentRoot?: string;
   readonly developmentExtensions?: DevelopmentExtensionSelection;
+  readonly interactiveClient?: boolean;
   readonly onReload?: (event: WatchAgentReloadEvent) => void;
   readonly onError?: (error: unknown, changedPath?: string) => void;
 }
@@ -78,7 +79,7 @@ export async function startInProcessDev(
   }
   const restoreCapability = installInProcessLocalDevCapability({
     appRoot: options.appRoot,
-    interactiveClient: true,
+    interactiveClient: options.interactiveClient === true,
     withSuspendedSource: async (task) => {
       try {
         return await task();
@@ -112,7 +113,7 @@ export function createInProcessDevelopmentServer(
   appRoot: string,
   options: DevelopmentServerOptions = {},
 ): DevelopmentServer {
-  let watched: WatchedAgent | undefined;
+  let devHandle: InProcessDevHandle | undefined;
   let httpServer: InProcessHttpServerHandle | undefined;
 
   return {
@@ -121,10 +122,12 @@ export function createInProcessDevelopmentServer(
         const dev = await startInProcessDev({
           appRoot,
           developmentExtensions: options.developmentExtensions,
+          interactiveClient: false,
         });
-        watched = dev.watched;
+        devHandle = dev;
         httpServer = await startInProcessHttpServer({
           agent: dev.watched.agent,
+          getAgent: () => dev.watched.agent,
           host: options.host,
           port: options.port,
         });
@@ -135,15 +138,15 @@ export function createInProcessDevelopmentServer(
         };
       } catch (error) {
         await httpServer?.close().catch(() => undefined);
-        await watched?.close().catch(() => undefined);
+        await devHandle?.close().catch(() => undefined);
         httpServer = undefined;
-        watched = undefined;
+        devHandle = undefined;
         throw error;
       }
     },
     async close(): Promise<void> {
       await httpServer?.close();
-      await watched?.close();
+      await devHandle?.close();
     },
   };
 }
