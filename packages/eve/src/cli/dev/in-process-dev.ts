@@ -158,6 +158,7 @@ export function createInProcessDevelopmentServer(
         httpServer = await startInProcessHttpServer({
           agent: dev.watched.agent,
           agentInfo: dev.initialAgentInfo,
+          agentRoot: join(appRoot, "agent"),
           ...(Object.keys(channels).length > 0 ? { channels } : {}),
           getAgent: () => dev.watched.agent,
           host: options.host,

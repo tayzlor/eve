@@ -13,6 +13,7 @@ import type { Runtime, SessionAuthContext } from "#channel/types.js";
 import { eveChannel } from "#eve-channel/index.js";
 import { sessionCommandErrorResponse } from "#eve-channel/support.js";
 import type { EveAuthResult } from "#eve-channel/types.js";
+import { createInProcessRouteTools } from "#cli/dev/in-process-route-tools.js";
 import type { AgentInfoResult } from "#client/agent-info-types.js";
 import { createInProcessRuntime } from "#execution/in-process/runtime.js";
 import { createLogger, logError } from "#internal/logging.js";
@@ -21,6 +22,7 @@ import {
   attachHomeRouteMetadata,
   attachRouteChannelName,
   attachRouteSessionCreator,
+  attachSkillFileSource,
 } from "#internal/nitro/routes/channel-route-context.js";
 import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
 
@@ -29,6 +31,7 @@ const log = createLogger("cli.dev.in-process-http");
 export interface InProcessHttpServerOptions {
   readonly agent: SessionAgent;
   readonly agentInfo?: AgentInfoResult;
+  readonly agentRoot?: string;
   readonly channel?: ReturnType<typeof eveChannel>;
   readonly channels?: Readonly<Record<string, CompiledChannel>>;
   readonly getAgent?: () => SessionAgent;
@@ -133,6 +136,10 @@ export async function startInProcessHttpServer(
   const unsupported = (what: string) => async (): Promise<never> => {
     throw new Error(`${what} isn't available on the in-process dev server.`);
   };
+  const routeTools = createInProcessRouteTools({
+    agentRoot: options.agentRoot,
+    getAgent,
+  });
 
   const handleRequest = async (request: Request): Promise<Response> => {
     const pathname = new URL(request.url).pathname;
@@ -143,17 +150,17 @@ export async function startInProcessHttpServer(
       if (params === undefined) continue;
       const args: RouteHandlerArgs = {
         attachSession,
-        describe: unsupported("Describing the agent"),
+        describe: routeTools.describe,
         experimental: {
           subscriptions: {
             emit: unsupported("Channel subscriptions"),
           },
         },
         from: operations.from,
-        invokeTool: unsupported("Running a tool outside a session"),
-        listSkillFiles: unsupported("Listing skill files"),
+        invokeTool: routeTools.invokeTool,
+        listSkillFiles: routeTools.listSkillFiles,
         params,
-        readSkill: unsupported("Reading skill files"),
+        readSkill: routeTools.readSkill,
         requestIp: null,
         resolveSession: operations.resolveSession,
         to,
@@ -165,6 +172,9 @@ export async function startInProcessHttpServer(
       };
       attachRouteChannelName(args, channelName);
       attachHomeRouteMetadata(args, { agentName: agent.name ?? agent.id });
+      if (routeTools.skillFiles !== undefined) {
+        attachSkillFileSource(args, routeTools.skillFiles);
+      }
       attachAgentInfoRouteResponse(args, async () =>
         options.agentInfo !== undefined
           ? Response.json(options.agentInfo)
