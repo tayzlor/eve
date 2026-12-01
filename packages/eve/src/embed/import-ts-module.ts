@@ -13,7 +13,7 @@ function isExternalSpecifier(
   entryPaths: ReadonlySet<string>,
   isResolved: boolean,
 ): boolean {
-  if (entryPaths.has(id)) return false;
+  if (entryPaths.has(id) || id.includes("?eve-mount=")) return false;
   if (id.startsWith("node:") || id === "eve" || id.startsWith("eve/")) return true;
   if (id.startsWith(".") || id.startsWith("\0")) return false;
   if (isResolved) {
@@ -27,14 +27,38 @@ function rawAssetPlugin() {
   return {
     name: "eve-raw-query",
     resolveId(source: string, importer: string | undefined) {
-      if (!source.endsWith("?raw") || importer === undefined) return null;
-      const clean = source.slice(0, -4);
-      return `${resolve(dirname(importer), clean)}?raw`;
+      if (importer === undefined) return null;
+      if (source.endsWith("?raw")) {
+        const clean = source.slice(0, -4);
+        return `${resolve(dirname(importer), clean)}?raw`;
+      }
+      const mountIdx = source.indexOf("?eve-mount=");
+      if (mountIdx !== -1) {
+        const clean = source.slice(0, mountIdx);
+        const query = source.slice(mountIdx);
+        return `${resolve(dirname(importer), clean)}${query}`;
+      }
+      const importerMountIdx = importer.indexOf("?eve-mount=");
+      if (importerMountIdx !== -1 && (source.startsWith("./") || source.startsWith("../"))) {
+        const query = importer.slice(importerMountIdx);
+        const cleanImporter = importer.slice(0, importerMountIdx);
+        const resolved = resolve(dirname(cleanImporter), source);
+        return `${resolved}${query}`;
+      }
+      return null;
     },
     async load(id: string) {
       if (id.endsWith("?raw")) {
         const content = await readFile(id.slice(0, -4), "utf8");
         return `export default ${JSON.stringify(content)};`;
+      }
+      const mountIdx = id.indexOf("?eve-mount=");
+      if (mountIdx !== -1) {
+        const cleanPath = id.slice(0, mountIdx);
+        return {
+          code: await readFile(cleanPath, "utf8"),
+          moduleType: TS_EXTENSION.test(cleanPath) ? ("ts" as const) : ("js" as const),
+        };
       }
       if (id.endsWith(".bin")) {
         const content = await readFile(id);
@@ -137,6 +161,7 @@ export async function importReloadableModule(input: {
   });
   try {
     await bundle.write({
+      codeSplitting: false,
       file: outFile,
       format: "esm",
     });

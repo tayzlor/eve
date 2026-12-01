@@ -138,12 +138,16 @@ describe("loadAgent", () => {
     expect(normalize(loaded)).toEqual(normalize(compiled));
   });
 
-  it("ignores channel files so agents with HTTP channels still load for TUI dev", async () => {
+  it("loads agents with authored HTTP channels for TUI dev", async () => {
     const app = await createAppRoot("eve-load-agent-channel-", {
       files: {
         "agent/agent.ts": dynamicModelSource(),
         "agent/instructions.md": "You are Ada.\n",
-        "agent/channels/webhook.ts": "export default {};\n",
+        "agent/channels/webhook.ts": `import { defineChannel } from "eve/channels";
+export default defineChannel({
+  routes: [{ method: "POST", path: "/webhook", handler: () => new Response("ok") }],
+});
+`,
       },
     });
     const session = await createSession(await loadAgent(app.agentRoot));
@@ -177,7 +181,7 @@ describe("loadAgent", () => {
       }
     });
     expect(JSON.stringify(loaded[0]!.prompt)).toContain("- rollback: Roll a release back.");
-    expect(JSON.stringify(loaded[0]!.prompt)).not.toContain("rollback/SKILL.md");
+    expect(JSON.stringify(loaded[0]!.prompt)).toContain("rollback/SKILL.md");
   });
 
   it("runs authored hooks from agent/hooks/", async () => {
@@ -218,7 +222,7 @@ export default defineHook({
         "agent/sandbox.ts": `export default () => { throw new Error("custom"); };\n`,
       },
     });
-    await expect(loadAgent(app.agentRoot)).rejects.toThrow("needs the agent's build");
+    await expect(loadAgent(app.agentRoot)).rejects.toThrow("defineSandbox()");
   });
 
   it("loads multiple instructions, skill packages, and default development extensions", async () => {

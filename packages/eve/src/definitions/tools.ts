@@ -4,6 +4,7 @@ import type { ContextReader } from "#context/key.js";
 import { TOOL_SLUG_PATTERN, TOOL_SLUG_RULE } from "#discover/grammar.js";
 import { createToolExecuteWithAuth } from "#execution/tool-auth.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import { registerCodeWorkflow, type WorkflowFunction } from "#execution/in-process/runs.js";
 import { compiledBundleOf } from "#runtime/sessions/runtime-context-keys.js";
 import { workflowIdForHandling } from "#runtime/subagents/workflow-reference.js";
 import type { ResolvedDynamicDefinition } from "#runtime/types.js";
@@ -149,8 +150,13 @@ function compiledWorkflow(source: ToolSource, name: string, entry: object): Comp
     );
   }
   const [entryPoint] = readWorkflowToolEntryPoints(entry);
-  const workflowId =
-    entryPoint === undefined ? undefined : readWorkflowFunctionId(Reflect.get(entry, entryPoint));
+  const fn = entryPoint === undefined ? undefined : Reflect.get(entry, entryPoint);
+  let workflowId = typeof fn === "function" ? readWorkflowFunctionId(fn) : undefined;
+  if (workflowId === undefined && typeof fn === "function" && process.env.EVE_DEV === "1") {
+    workflowId = `code-workflow:${source.logicalPath}:${name}:${entryPoint}`;
+    Object.defineProperty(fn, "workflowId", { configurable: true, value: workflowId });
+    registerCodeWorkflow(workflowId, fn as WorkflowFunction);
+  }
   if (entryPoint === undefined || workflowId === undefined) {
     throw new Error(
       `The defineDynamic() in "${source.logicalPath}" returned workflow tool "${name}" whose entry point isn't a compiled workflow. Declare it as a top-level async function that starts with "use workflow", and pass that function to defineWorkflowTool() as execute, task, or serve.`,

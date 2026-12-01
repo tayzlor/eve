@@ -2,15 +2,6 @@ import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js"
 
 /** Marker carried by the object an extension handle produces when called. */
 const MOUNTED_EXTENSION = Symbol.for("eve.mounted-extension");
-const MOUNTED_EXTENSION_CONFIG = Symbol.for("eve.mounted-extension-config");
-const ACTIVE_EXTENSION_CONFIG_READER = Symbol.for("eve.read-active-extension-config");
-
-export function readMountedExtensionConfig(value: unknown): Record<string, unknown> | undefined {
-  if (typeof value !== "object" || value === null) return undefined;
-  return (value as Record<PropertyKey, unknown>)[MOUNTED_EXTENSION_CONFIG] as
-    | Record<string, unknown>
-    | undefined;
-}
 
 /**
  * Marker value an extension handle returns when called. The consumer's mount
@@ -108,23 +99,14 @@ export function defineExtension(options?: {
   const schema = options?.config;
   let bound: Record<string, unknown> | undefined;
   const handle = ((values?: unknown): MountedExtension => {
-    const validated = validateConfig(schema, values);
-    bound = validated;
-    return {
-      [MOUNTED_EXTENSION]: true,
-      [MOUNTED_EXTENSION_CONFIG]: validated,
-    } as MountedExtension;
+    bound = validateConfig(schema, values);
+    return { [MOUNTED_EXTENSION]: true };
   }) as ExtensionHandle & NoConfigExtensionHandle;
 
   Object.defineProperty(handle, "schema", { value: schema, enumerable: true });
   Object.defineProperty(handle, "config", {
     enumerable: true,
     get(): Record<string, unknown> {
-      const reader = (globalThis as Record<PropertyKey, unknown>)[
-        ACTIVE_EXTENSION_CONFIG_READER
-      ] as (() => Record<string, unknown> | undefined) | undefined;
-      const scoped = reader?.();
-      if (scoped !== undefined) return scoped;
       return bound ?? validateConfig(schema, {});
     },
   });

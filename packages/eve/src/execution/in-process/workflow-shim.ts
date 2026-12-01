@@ -290,7 +290,7 @@ function attachInProcessStepMethods(
         ownsSandbox: false,
         registry: sandbox.registry,
         sessionId,
-        shutdownTracking: "call" as const,
+        shutdownTracking: "none" as const,
         state: state ?? null,
       };
       return "preparedArtifact" in sandbox.template
@@ -361,6 +361,7 @@ function attachInProcessStepMethods(
   return async () => {
     if (sandboxOpening !== undefined) {
       const access = await sandboxOpening.catch(() => undefined);
+      await access?.settle();
       await access?.release();
     }
   };

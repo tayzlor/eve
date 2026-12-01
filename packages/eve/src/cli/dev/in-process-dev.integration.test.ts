@@ -206,7 +206,7 @@ export default defineAgent({ model: "anthropic/claude-sonnet-4-5", tool: { name:
     );
 
     await expect(startInProcessDev({ appRoot: app.appRoot })).rejects.toThrow(
-      "needs the agent's build",
+      'Expected "tool" to be true, false, or "deferred"',
     );
   });
 });

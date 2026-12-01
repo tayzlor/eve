@@ -130,7 +130,7 @@ export default defineTool({
       );
       await watched.reload("sandbox.ts");
       expect(errors).toHaveLength(1);
-      expect((errors[0] as Error).message).toContain("needs the agent's build");
+      expect((errors[0] as Error).message).toContain("defineSandbox()");
     } finally {
       await watched.close();
     }
