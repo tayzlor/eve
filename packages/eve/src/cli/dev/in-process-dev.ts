@@ -1,3 +1,4 @@
+import { readdir } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 
@@ -15,11 +16,18 @@ import type { SessionAuthContext } from "#context/keys.js";
 import { importReloadableModule } from "#embed/import-ts-module.js";
 import { createSession, type EmbeddedSession } from "#embed/session.js";
 import { watchAgent, type WatchAgentReloadEvent, type WatchedAgent } from "#embed/watch-agent.js";
+import {
+  finalizeInstrumentationProviders,
+  registerInstrumentationProvider,
+  seedInstrumentationProviders,
+  shutdownInstrumentationProviders,
+} from "#instrumentation/providers.js";
 import type {
   DevelopmentServer,
   DevelopmentServerHandle,
   DevelopmentServerOptions,
 } from "#internal/nitro/host/types.js";
+import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#internal/workflow/development-world-protocol.js";
 import { installInProcessLocalDevCapability } from "#runtime/local-dev-capability.js";
 import { codeSandbox } from "#runtime/sandbox/code-sandbox.js";
 import { HostSandbox } from "#sandbox/providers/host.js";
@@ -57,14 +65,21 @@ export async function startInProcessDev(
     appRoot: options.appRoot,
   });
   const previousEveDev = process.env.EVE_DEV;
-  const restoreEveDev = () => {
+  const previousWorkerAppRoot = process.env[DEVELOPMENT_WORKER_APP_ROOT_ENV];
+  const restoreDevEnv = () => {
     if (previousEveDev === undefined) {
       delete process.env.EVE_DEV;
     } else {
       process.env.EVE_DEV = previousEveDev;
     }
+    if (previousWorkerAppRoot === undefined) {
+      delete process.env[DEVELOPMENT_WORKER_APP_ROOT_ENV];
+    } else {
+      process.env[DEVELOPMENT_WORKER_APP_ROOT_ENV] = previousWorkerAppRoot;
+    }
   };
   process.env.EVE_DEV = "1";
+  process.env[DEVELOPMENT_WORKER_APP_ROOT_ENV] = options.appRoot;
   let watched: WatchedAgent;
   try {
     watched = await watchAgent(agentRoot, {
@@ -74,8 +89,14 @@ export async function startInProcessDev(
       onReload: options.onReload,
       sandbox,
     });
+    await loadInProcessInstrumentation(
+      options.appRoot,
+      agentRoot,
+      watched.agent.name ?? watched.agent.id,
+    );
   } catch (error) {
-    restoreEveDev();
+    await shutdownInstrumentationProviders().catch(() => undefined);
+    restoreDevEnv();
     throw error;
   }
   const restoreCapability = installInProcessLocalDevCapability({
@@ -104,8 +125,9 @@ export async function startInProcessDev(
       sessions.clear();
       await Promise.allSettled(open.map((session) => session.close()));
       await watched.close();
+      await shutdownInstrumentationProviders().catch(() => undefined);
       restoreCapability();
-      restoreEveDev();
+      restoreDevEnv();
     },
   };
 }
@@ -126,9 +148,11 @@ export function createInProcessDevelopmentServer(
           interactiveClient: false,
         });
         devHandle = dev;
+        const channel = await loadAuthoredEveChannel(appRoot, join(appRoot, "agent"));
         httpServer = await startInProcessHttpServer({
           agent: dev.watched.agent,
           agentInfo: dev.initialAgentInfo,
+          channel,
           getAgent: () => dev.watched.agent,
           host: options.host,
           port: options.port,
@@ -151,6 +175,63 @@ export function createInProcessDevelopmentServer(
       await devHandle?.close();
     },
   };
+}
+
+const INSTRUMENTATION_EXT = /\.(ts|mts|cts|js|mjs|cjs)$/;
+
+async function loadAuthoredEveChannel(
+  appRoot: string,
+  agentRoot: string,
+): Promise<Parameters<typeof startInProcessHttpServer>[0]["channel"]> {
+  const candidates = ["eve.ts", "eve.mts", "eve.js", "eve.mjs"];
+  for (const file of candidates) {
+    const entryPath = join(agentRoot, "channels", file);
+    try {
+      let mod: Record<string, unknown>;
+      try {
+        mod = (await import(pathToFileURL(entryPath).href)) as Record<string, unknown>;
+      } catch (error) {
+        if ((error as { code?: unknown })?.code !== "ERR_MODULE_NOT_FOUND") throw error;
+        mod = await importReloadableModule({ appRoot, cacheBust: "channel-eve", entryPath });
+      }
+      if (mod.default !== undefined && typeof mod.default === "object" && mod.default !== null) {
+        return mod.default as Parameters<typeof startInProcessHttpServer>[0]["channel"];
+      }
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
+}
+
+async function loadInProcessInstrumentation(
+  appRoot: string,
+  agentRoot: string,
+  agentName: string,
+): Promise<void> {
+  seedInstrumentationProviders();
+  const dir = join(agentRoot, "instrumentation");
+  let entries: string[] = [];
+  try {
+    entries = (await readdir(dir)).filter((name) => INSTRUMENTATION_EXT.test(name)).sort();
+  } catch {
+    entries = [];
+  }
+  for (const name of entries) {
+    const entryPath = join(dir, name);
+    const slot = name.replace(INSTRUMENTATION_EXT, "");
+    let mod: Record<string, unknown>;
+    try {
+      mod = (await import(pathToFileURL(entryPath).href)) as Record<string, unknown>;
+    } catch (error) {
+      if ((error as { code?: unknown })?.code !== "ERR_MODULE_NOT_FOUND") throw error;
+      mod = await importReloadableModule({ appRoot, cacheBust: `inst-${slot}`, entryPath });
+    }
+    if (mod.default !== undefined) {
+      await registerInstrumentationProvider({ agentName, slot, value: mod.default });
+    }
+  }
+  finalizeInstrumentationProviders({ serviceName: agentName });
 }
 
 async function readInitialAgentInfo(
