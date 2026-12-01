@@ -25,6 +25,7 @@ import {
   shutdownInstrumentationProviders,
 } from "#instrumentation/providers.js";
 import { EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH } from "#protocol/routes.js";
+import { createLogger, logError } from "#internal/logging.js";
 import { DevelopmentServerState } from "#internal/nitro/host/dev-server-state.js";
 import type {
   DevelopmentServer,
@@ -50,6 +51,8 @@ export interface InProcessDevHandle {
   createSession(): Promise<SessionHandle>;
   close(): Promise<void>;
 }
+
+const log = createLogger("cli.in-process-dev");
 
 export interface StartInProcessDevOptions {
   readonly appRoot: string;
@@ -174,22 +177,21 @@ export function createInProcessDevelopmentServer(
         await serverState.remove().catch(() => undefined);
       }
       try {
+        let generation = 0;
         const dev = await startInProcessDev({
           appRoot,
           developmentExtensions: options.developmentExtensions,
           instrumentation: true,
           interactiveClient: false,
+          onError: (error, changedPath) => {
+            logError(log, "in-process dev reload failed", error, { changedPath });
+          },
+          onReload: () => {
+            generation += 1;
+          },
         });
         devHandle = dev;
-        let generation = 0;
-        let lastAgent = dev.watched.agent;
-        const currentRevision = async () => {
-          if (dev.watched.agent !== lastAgent) {
-            lastAgent = dev.watched.agent;
-            generation += 1;
-          }
-          return `${await dev.watched.agent.revision()}:${generation}`;
-        };
+        const currentRevision = async () => `${await dev.watched.agent.revision()}:${generation}`;
         const channels = await loadAuthoredChannels(appRoot, join(appRoot, "agent"));
         httpServer = await startInProcessHttpServer({
           agent: dev.watched.agent,

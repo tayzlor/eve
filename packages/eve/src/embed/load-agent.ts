@@ -34,7 +34,11 @@ import type { Definition } from "#definitions/definition.js";
 import { discoverAgent } from "#discover/discover-agent.js";
 import { type AgentSourceManifest, type MemorySourceRef, sourcesOf } from "#discover/manifest.js";
 import { type DynamicContext, dynamicEvaluate, isDynamicSentinel } from "#dynamic/definition.js";
-import { importReloadableModule } from "#embed/import-ts-module.js";
+import {
+  createBundledModuleLoader,
+  importReloadableModule,
+  type BundledModuleLoader,
+} from "#embed/import-ts-module.js";
 import { registerCodeWorkflow, type WorkflowFunction } from "#execution/in-process/runs.js";
 import { memoryDefinition, memoryToolsDefinition } from "#memory/definition.js";
 import { type AgentDefinition, isDefinedAgent } from "#public/definitions/agent.js";
@@ -191,10 +195,26 @@ async function agentOf(
       }
     }
   }
+  const moduleEntries = [
+    ...sourcesOf(manifest, "sandbox").map((s) => join(manifest.agentRoot, s.logicalPath)),
+    ...sourcesOf(manifest, "tool").map((s) => join(manifest.agentRoot, s.logicalPath)),
+    ...sourcesOf(manifest, "hook").map((s) => join(manifest.agentRoot, s.logicalPath)),
+  ];
+  const hasSandbox =
+    sourcesOf(manifest, "sandbox").length > 0 &&
+    !manifest.agentRoot.includes("/node_modules/") &&
+    !manifest.agentRoot.includes("\\node_modules\\");
+  const sharedLoader: BundledModuleLoader | undefined = hasSandbox
+    ? createBundledModuleLoader({
+        appRoot: options.appRoot,
+        cacheBust: options.cacheBust ?? "init",
+        entryPaths: moduleEntries,
+      })
+    : undefined;
   const hooks = (
     await Promise.all(
       sources.map((sourceManifest) =>
-        loadHooks(sourceManifest, options.appRoot, options.cacheBust),
+        loadHooks(sourceManifest, options.appRoot, options.cacheBust, sharedLoader),
       ),
     )
   ).flat();
@@ -206,8 +226,13 @@ async function agentOf(
     )
   ).flat();
   const resolvedSandbox =
-    options.sandbox ??
-    (await loadCustomSandbox(sources, options.appRoot, options.cacheBust, !identity.isRoot));
+    (await loadCustomSandbox(
+      sources,
+      options.appRoot,
+      options.cacheBust,
+      !identity.isRoot,
+      sharedLoader,
+    )) ?? (identity.isRoot ? options.sandbox : undefined);
   const staticModel = loadedConfig.kind === "static" ? loadedConfig.config.model : undefined;
   const model: CodeAgentDefinition["model"] =
     loadedConfig.kind === "dynamic"
@@ -353,7 +378,13 @@ async function agentOf(
       }
     }
     for (const source of sourcesOf(sourceManifest, "tool")) {
-      const evaluate = lazyTool(sourceManifest, source, options.appRoot, extCacheBust);
+      const evaluate = lazyTool(
+        sourceManifest,
+        source,
+        options.appRoot,
+        extCacheBust,
+        namespace === undefined ? sharedLoader : undefined,
+      );
       if (namespace !== undefined) {
         extensionDefinitions.push(
           toolsDefinition(
@@ -441,10 +472,11 @@ async function loadHooks(
   manifest: AgentSourceManifest,
   appRoot: string,
   cacheBust: string | undefined,
+  bundledLoader?: BundledModuleLoader,
 ) {
   const definitions = [];
   for (const source of sourcesOf(manifest, "hook")) {
-    const value = await importExport(manifest, source, appRoot, cacheBust);
+    const value = await importExport(manifest, source, appRoot, cacheBust, bundledLoader);
     if (value === null || value === undefined || typeof value !== "object") continue;
     const events =
       "events" in value && typeof value.events === "object" && value.events !== null
@@ -491,6 +523,7 @@ async function loadCustomSandbox(
   appRoot: string,
   cacheBust: string | undefined,
   allowParentInheritance: boolean,
+  bundledLoader?: BundledModuleLoader,
 ): Promise<CodeSandbox | undefined> {
   let matched:
     | {
@@ -509,9 +542,10 @@ async function loadCustomSandbox(
   const { manifest, source } = matched;
   const entryPath = join(manifest.agentRoot, source.logicalPath);
   const namespace =
-    cacheBust === undefined
+    (await bundledLoader?.load(entryPath)) ??
+    (cacheBust === undefined
       ? ((await import(pathToFileURL(entryPath).href)) as Record<string, unknown>)
-      : await importReloadableModule({ appRoot, cacheBust, entryPath });
+      : await importReloadableModule({ appRoot, cacheBust, entryPath }));
   const selector = namespace.default as (SandboxSelector & Record<symbol, unknown>) | undefined;
   const environment = namespace.environment as CodeSandboxEnvironment | undefined;
   if (
@@ -686,10 +720,17 @@ function lazy<T>(
   source: ModuleSourceRef,
   appRoot: string,
   cacheBust: string | undefined,
+  bundledLoader?: BundledModuleLoader,
 ) {
   let loaded: Promise<unknown> | undefined;
   return async (ctx: DynamicContext): Promise<T> => {
-    const value = await (loaded ??= importExport(manifest, source, appRoot, cacheBust));
+    const value = await (loaded ??= importExport(
+      manifest,
+      source,
+      appRoot,
+      cacheBust,
+      bundledLoader,
+    ));
     return (isDynamicSentinel(value) ? await dynamicEvaluate(value)(ctx) : value) as T;
   };
 }
@@ -753,8 +794,9 @@ function lazyTool(
   source: ModuleSourceRef,
   appRoot: string,
   cacheBust: string | undefined,
+  bundledLoader?: BundledModuleLoader,
 ) {
-  const load = lazy<AnyTool | null>(manifest, source, appRoot, cacheBust);
+  const load = lazy<AnyTool | null>(manifest, source, appRoot, cacheBust, bundledLoader);
   return async (ctx: DynamicContext) => {
     const tool = await load(ctx);
     if (tool !== null && isWorkflowToolDefinition(tool)) {
@@ -780,8 +822,11 @@ async function importExport(
   source: ModuleSourceRef,
   appRoot: string,
   cacheBust: string | undefined,
+  bundledLoader?: BundledModuleLoader,
 ) {
   const entryPath = join(manifest.agentRoot, source.logicalPath);
+  const bundled = await bundledLoader?.load(entryPath);
+  if (bundled !== undefined) return bundled[source.exportName ?? "default"];
   let namespace: Record<string, unknown>;
   if (cacheBust !== undefined) {
     namespace = await importReloadableModule({ appRoot, cacheBust, entryPath });
