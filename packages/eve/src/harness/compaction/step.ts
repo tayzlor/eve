@@ -30,7 +30,7 @@ import {
   shouldCompact,
 } from "#harness/compaction/engine.js";
 import { takeBlockingFailure } from "#definitions/kernel.js";
-import { isDeepStrictEqual } from "node:util";
+import { isDeepStrictEqual } from "#runtime-env/deep-equal.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
 import { nextChangeId, nextRunId } from "#protocol/session-projection.js";
 import { normalizeModelStreamError, rejectsCredential } from "#harness/model-call/errors.js";
