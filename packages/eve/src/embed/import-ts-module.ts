@@ -1,16 +1,22 @@
 import { mkdir, rm } from "node:fs/promises";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { rolldown } from "rolldown";
 
 import { sha256Hex } from "#shared/digest.js";
 
-function isExternalSpecifier(id: string, entryPath: string): boolean {
+const TS_EXTENSION = /\.[cm]?tsx?$/;
+
+function isExternalSpecifier(id: string, entryPath: string, isResolved: boolean): boolean {
   if (id === entryPath) return false;
+  if (id.startsWith("node:") || id === "eve" || id.startsWith("eve/")) return true;
   if (id.startsWith(".") || id.startsWith("\0")) return false;
-  if (isAbsolute(id)) return false;
-  return true;
+  if (isResolved) {
+    if (TS_EXTENSION.test(id)) return false;
+    return id.includes("/node_modules/") || id.includes("\\node_modules\\");
+  }
+  return false;
 }
 
 export async function importReloadableModule(input: {
@@ -23,7 +29,7 @@ export async function importReloadableModule(input: {
   const key = sha256Hex(`${input.entryPath}:${input.cacheBust}`).slice(0, 16);
   const outFile = join(cacheDir, `${key}.mjs`);
   const bundle = await rolldown({
-    external: (id) => isExternalSpecifier(id, input.entryPath),
+    external: (id, _importer, isResolved) => isExternalSpecifier(id, input.entryPath, isResolved),
     input: input.entryPath,
     platform: "node",
   });

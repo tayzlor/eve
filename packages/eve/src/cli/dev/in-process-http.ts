@@ -11,6 +11,7 @@ import type { Runtime, SessionAuthContext } from "#channel/types.js";
 import { eveChannel } from "#eve-channel/index.js";
 import { sessionCommandErrorResponse } from "#eve-channel/support.js";
 import type { EveAuthResult } from "#eve-channel/types.js";
+import type { AgentInfoResult } from "#client/agent-info-types.js";
 import { createInProcessRuntime } from "#execution/in-process/runtime.js";
 import { createLogger, logError } from "#internal/logging.js";
 import {
@@ -25,6 +26,7 @@ const log = createLogger("cli.dev.in-process-http");
 
 export interface InProcessHttpServerOptions {
   readonly agent: SessionAgent;
+  readonly agentInfo?: AgentInfoResult;
   readonly getAgent?: () => SessionAgent;
   readonly caller?: SessionAuthContext;
   readonly host?: string;
@@ -120,7 +122,9 @@ export async function startInProcessHttpServer(
       attachRouteChannelName(args, channelName);
       attachHomeRouteMetadata(args, { agentName: agent.name ?? agent.id });
       attachAgentInfoRouteResponse(args, async () =>
-        Response.json({ error: "No inspection payload.", ok: false }, { status: 404 }),
+        options.agentInfo !== undefined
+          ? Response.json(options.agentInfo)
+          : Response.json({ error: "No inspection payload.", ok: false }, { status: 404 }),
       );
       attachRouteSessionCreator(args, async (input) => {
         const deliveryId = input.deliveryId ?? input.delivery?.deliveryId ?? randomUUID();

@@ -12,6 +12,7 @@ import {
   type InProcessHttpServerHandle,
 } from "#cli/dev/in-process-http.js";
 import type { SessionAuthContext } from "#context/keys.js";
+import { importReloadableModule } from "#embed/import-ts-module.js";
 import { createSession, type EmbeddedSession } from "#embed/session.js";
 import { watchAgent, type WatchAgentReloadEvent, type WatchedAgent } from "#embed/watch-agent.js";
 import type {
@@ -127,6 +128,7 @@ export function createInProcessDevelopmentServer(
         devHandle = dev;
         httpServer = await startInProcessHttpServer({
           agent: dev.watched.agent,
+          agentInfo: dev.initialAgentInfo,
           getAgent: () => dev.watched.agent,
           host: options.host,
           port: options.port,
@@ -157,7 +159,8 @@ async function readInitialAgentInfo(
   agent: WatchedAgent["agent"],
 ): Promise<AgentInfoResult | undefined> {
   try {
-    const mod = (await import(pathToFileURL(join(agentRoot, "agent.ts")).href)) as {
+    const entryPath = join(agentRoot, "agent.ts");
+    let mod: {
       default?: {
         readonly description?: string;
         readonly model?: unknown;
@@ -165,6 +168,12 @@ async function readInitialAgentInfo(
         readonly reasoning?: AgentInfoResult["agent"]["model"]["reasoning"];
       };
     };
+    try {
+      mod = (await import(pathToFileURL(entryPath).href)) as typeof mod;
+    } catch (error) {
+      if ((error as { code?: unknown })?.code !== "ERR_MODULE_NOT_FOUND") throw error;
+      mod = (await importReloadableModule({ appRoot, cacheBust: "info", entryPath })) as typeof mod;
+    }
     const config = mod.default;
     const rawModel = config?.model;
     const modelId =
@@ -176,6 +185,15 @@ async function readInitialAgentInfo(
             typeof (rawModel as { model?: unknown }).model === "string"
           ? (rawModel as { model: string }).model
           : undefined;
+    const agentConfigBinding = {
+      backing: {
+        externalDependencies: [] as readonly string[],
+        kind: "filesystem" as const,
+        sourcePath: entryPath,
+      },
+      logicalPath: "agent.ts",
+      owner: { kind: "application" as const },
+    };
     const model: AgentInfoResult["agent"]["model"] =
       modelId !== undefined
         ? {
@@ -189,6 +207,7 @@ async function readInitialAgentInfo(
             routing: {
               kind: "dynamic",
               resolver: {
+                binding: agentConfigBinding,
                 logicalPath: "agent.ts",
                 owner: { kind: "application" },
                 slug: "model",
@@ -202,15 +221,7 @@ async function readInitialAgentInfo(
         agentRoot,
         appRoot,
         config: {
-          binding: {
-            backing: {
-              externalDependencies: [],
-              kind: "filesystem",
-              sourcePath: join(agentRoot, "agent.ts"),
-            },
-            logicalPath: "agent.ts",
-            owner: { kind: "application" },
-          },
+          binding: agentConfigBinding,
           logicalPath: "agent.ts",
           owner: { kind: "application" },
           sourceId: "agent.ts",
@@ -234,6 +245,15 @@ async function readInitialAgentInfo(
       mode: "development",
       remoteAgents: { entries: [], total: 0 },
       sandbox: {
+        binding: {
+          backing: {
+            externalDependencies: [],
+            kind: "filesystem",
+            sourcePath: join(agentRoot, "sandbox.ts"),
+          },
+          logicalPath: "sandbox.ts",
+          owner: { feature: "host-sandbox", kind: "framework" },
+        },
         logicalPath: "sandbox.ts",
         owner: { feature: "host-sandbox", kind: "framework" },
         provider: "host",
