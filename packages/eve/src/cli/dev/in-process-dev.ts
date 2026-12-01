@@ -430,7 +430,7 @@ async function readInitialAgentInfo(
         name: config?.name ?? agent.name ?? "eve",
         nodeId: "root",
       },
-      capabilities: { devRoutes: false },
+      capabilities: { devRoutes: true },
       channels: { routes: [], shadowed: [] },
       composition: { disabled: [], shadowed: [] },
       connections: [],

@@ -192,7 +192,15 @@ export async function loadAgent(
               },
             };
             holdSessionAgent(wrappedSubAgent);
-            return { agent: wrappedSubAgent };
+            return {
+              agent: wrappedSubAgent,
+              ...(runtimeOverrides !== undefined && {
+                agentSessionRuntimeOverrides: runtimeOverrides,
+              }),
+              ...(target.dynamicSubagentAgentConfig !== undefined && {
+                dynamicSubagentAgentConfig: target.dynamicSubagentAgentConfig,
+              }),
+            };
           }
           return baseRoster.childRuntime(target, runtimeOverrides);
         },

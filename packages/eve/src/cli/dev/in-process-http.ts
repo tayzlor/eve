@@ -12,6 +12,7 @@ import {
 import { createCrossChannelToFn, type CrossChannelTarget } from "#channel/cross-channel-receive.js";
 import { createChannelRouteArgs } from "#channel/route-args.js";
 import type { HttpRouteDefinition } from "#channel/routes.js";
+import { expectScheduleRun, ScheduleDispatcher } from "#channel/schedule.js";
 import type { Runtime, SessionAuthContext } from "#channel/types.js";
 import { eveChannel } from "#eve-channel/index.js";
 import { sessionCommandErrorResponse } from "#eve-channel/support.js";
@@ -19,13 +20,19 @@ import type { EveAuthResult } from "#eve-channel/types.js";
 import { createInProcessRouteTools } from "#cli/dev/in-process-route-tools.js";
 import type { AgentInfoResult } from "#client/agent-info-types.js";
 import { resolveRemoteAgentStreamHeaders } from "#execution/agent-sessions/remote.js";
-import { registerInProcessSubscriptions } from "#execution/hosts.js";
+import { registerInProcessRuntime, registerInProcessSubscriptions } from "#execution/hosts.js";
 import { createInProcessRuntime } from "#execution/in-process/runtime.js";
 import { passThroughBoundary } from "#execution/in-process/step-boundary.js";
 import { createInProcessSubscriptionOwners } from "#execution/in-process/subscriptions.js";
 import { dispatchInProcessWebhook } from "#execution/in-process/workflow-shim.js";
 import { createLogger, logError } from "#internal/logging.js";
-import { EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH } from "#protocol/routes.js";
+import {
+  EVE_DEV_DISPATCH_SCHEDULE_ROUTE_PATTERN,
+  EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH,
+} from "#protocol/routes.js";
+import { loadResolvedModuleExport } from "#runtime/resolve-helpers.js";
+import { createScheduleRegistrations } from "#runtime/schedules/register.js";
+import { loadResolvedCompiledSchedules } from "#runtime/schedules/resolve-schedule.js";
 import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
 
 const log = createLogger("cli.dev.in-process-http");
@@ -127,6 +134,7 @@ export async function startInProcessHttpServer(
     { callbackBaseUrl: url, stepBoundary: passThroughBoundary },
   );
   const subscriptions = createInProcessSubscriptionOwners({ runtime });
+  const unregisterRuntime = registerInProcessRuntime(runtime);
   const unregisterSubscriptions = registerInProcessSubscriptions(subscriptions.owners);
   const to = createCrossChannelToFn(runtime, crossChannelTargets);
   interface MountedRoute {
@@ -175,6 +183,77 @@ export async function startInProcessHttpServer(
       const revision =
         options.onReload !== undefined ? await options.onReload() : await liveAgent.revision();
       return Response.json({ ok: true, revision });
+    }
+    const devSchedulePrefix = EVE_DEV_DISPATCH_SCHEDULE_ROUTE_PATTERN.replace(":scheduleId", "");
+    if (request.method === "POST" && pathname.startsWith(devSchedulePrefix)) {
+      const scheduleId = decodeURIComponent(pathname.slice(devSchedulePrefix.length));
+      const bundle = getAgent().compiled;
+      if (bundle === undefined) {
+        return Response.json(
+          { error: "Compiled artifacts are not available.", ok: false },
+          { status: 500 },
+        );
+      }
+      const schedules = await loadResolvedCompiledSchedules({
+        compiledArtifactsSource: bundle.compiledArtifactsSource,
+      });
+      const registrations = createScheduleRegistrations(schedules);
+      const registration = registrations.find((candidate) => candidate.scheduleId === scheduleId);
+      if (registration === undefined) {
+        const available = registrations.map((c) => `"${c.scheduleId}"`).join(", ");
+        const suffix =
+          registrations.length === 0
+            ? "No schedules are defined in this app."
+            : `Available schedules: ${available}.`;
+        return Response.json(
+          { error: `Unknown schedule "${scheduleId}". ${suffix}`, ok: false },
+          { status: 404 },
+        );
+      }
+      const schedule = schedules.find((candidate) => candidate.name === scheduleId);
+      if (schedule === undefined) {
+        return Response.json(
+          { error: `Unknown schedule "${scheduleId}".`, ok: false },
+          { status: 404 },
+        );
+      }
+      const dispatcher = new ScheduleDispatcher({
+        channels: bundle.graph.root.channels,
+        runtime,
+      });
+      const dispatchInput: {
+        markdown?: string;
+        run?: Awaited<ReturnType<typeof expectScheduleRun>>;
+        scheduleId: string;
+      } = { scheduleId: schedule.name };
+      if (schedule.hasRun && schedule.sourceKind === "module") {
+        const exportValue = await loadResolvedModuleExport({
+          definition: {
+            exportName: schedule.exportName,
+            logicalPath: schedule.logicalPath,
+            sourceId: schedule.sourceId,
+          },
+          kindLabel: "schedule",
+          moduleMap: bundle.moduleMap,
+          nodeId: undefined,
+        });
+        dispatchInput.run = expectScheduleRun(
+          exportValue,
+          schedule.logicalPath,
+          schedule.exportName,
+        );
+      }
+      if (schedule.markdown !== undefined) {
+        dispatchInput.markdown = schedule.markdown;
+      }
+      const result = await dispatcher.trigger(dispatchInput);
+      if (result.waitUntilTasks.length > 0) {
+        await Promise.allSettled(result.waitUntilTasks);
+      }
+      return Response.json({
+        scheduleId: schedule.name,
+        sessionIds: result.sessions.map((session) => session.sessionId),
+      });
     }
     for (const mounted of mountedRoutes) {
       const { adapter, channelName, route } = mounted;
@@ -245,6 +324,7 @@ export async function startInProcessHttpServer(
         server.closeAllConnections?.();
         server.close(() => resolve());
       });
+      unregisterRuntime();
       unregisterSubscriptions();
       subscriptions.close();
       await runtime.dispose();

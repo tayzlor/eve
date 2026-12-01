@@ -1,4 +1,4 @@
-import type { DeliverHookPayload } from "#channel/types.js";
+import type { DeliverHookPayload, Runtime } from "#channel/types.js";
 import {
   logicalSessionToken,
   sessionInboxHookToken,
@@ -55,6 +55,7 @@ interface Hosts {
   readonly runs: Map<string, () => InProcessRunRecord>;
   readonly streams: Map<string, SessionLineStore>;
   durable?: DurableHost;
+  inProcessRuntime?: Runtime;
   subscriptions?: SubscriptionOwners;
 }
 
@@ -133,6 +134,21 @@ export function registerInProcessSubscriptions(owners: SubscriptionOwners): () =
 export function installedSubscriptionOwners(): SubscriptionOwners | undefined {
   const registry = hosts();
   return registry.subscriptions ?? registry.durable?.subscriptions;
+}
+
+export function registerInProcessRuntime(runtime: Runtime): () => void {
+  const registry = hosts();
+  const previous = registry.inProcessRuntime;
+  registry.inProcessRuntime = runtime;
+  return () => {
+    if (registry.inProcessRuntime === runtime) {
+      registry.inProcessRuntime = previous;
+    }
+  };
+}
+
+export function installedInProcessRuntime(): Runtime | undefined {
+  return hosts().inProcessRuntime;
 }
 
 export function sessionSignInCallbacks(sessionId: string): SignInCallbacks | undefined {

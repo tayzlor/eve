@@ -25,9 +25,9 @@ export interface CompiledSessionRuntimeConfig {
 
 export interface AgentSessionRuntimeConfig {
   readonly agent: SessionAgent;
-  readonly agentSessionRuntimeOverrides?: never;
+  readonly agentSessionRuntimeOverrides?: AgentSessionRuntimeOverrides;
   readonly compiledArtifactsSource?: never;
-  readonly dynamicSubagentAgentConfig?: never;
+  readonly dynamicSubagentAgentConfig?: DynamicSubagentAgentConfig;
   readonly nodeId?: never;
 }
 
