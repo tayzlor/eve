@@ -39,7 +39,15 @@ import type {
   DevelopmentServerOptions,
 } from "#internal/nitro/host/types.js";
 import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#internal/workflow/development-world-protocol.js";
+import { PollingQueueClient } from "#compiled/@vercel/queue/index.js";
 import * as RunModule from "#compiled/run/index.js";
+import { createDevelopmentNitroArtifactsConfig } from "#internal/nitro/host/artifacts-config.js";
+import { createScheduleCollectionConsumer } from "#internal/nitro/routes/schedule-collection-consumer.js";
+import {
+  createEveScheduleQueueTrigger,
+  hasVercelScheduleCollections,
+} from "#internal/schedules/consumer-route.js";
+import { loadCompiledManifest } from "#runtime/loaders/manifest.js";
 import { installInProcessLocalDevCapability } from "#runtime/local-dev-capability.js";
 import { installWorkflowSandboxModule } from "#shared/workflow-sandbox.js";
 import { codeSandbox } from "#runtime/sandbox/code-sandbox.js";
@@ -226,6 +234,66 @@ export function createInProcessDevelopmentServer(
           readRevision: currentRevision,
           serverId,
         });
+        let stopSchedulePoller: (() => void) | undefined;
+        const queueBaseUrl = process.env.VERCEL_QUEUE_BASE_URL;
+        const queueToken = process.env.VERCEL_QUEUE_TOKEN;
+        if (queueBaseUrl && queueToken) {
+          const endpoint = new URL(queueBaseUrl);
+          const queue = new PollingQueueClient({
+            deploymentId: null,
+            region: "dev1",
+            resolveBaseUrl: () => endpoint,
+            token: queueToken,
+          });
+          const consumer = createScheduleCollectionConsumer(
+            createDevelopmentNitroArtifactsConfig({ appRoot }),
+            {
+              getBundle: () => dev.watched.agent.compiled,
+              runtime: httpServer.runtime,
+            },
+          );
+          let closedPoller = false;
+          let pollerTimer: ReturnType<typeof setTimeout> | undefined;
+          const pollOnce = async () => {
+            try {
+              const bundle = dev.watched.agent.compiled;
+              if (!closedPoller && bundle !== undefined) {
+                const manifest = await loadCompiledManifest({
+                  compiledArtifactsSource: bundle.compiledArtifactsSource,
+                });
+                if (hasVercelScheduleCollections(manifest)) {
+                  const trigger = createEveScheduleQueueTrigger(manifest.config.name);
+                  await queue.receive(
+                    trigger.topic,
+                    trigger.topic,
+                    async (message, metadata) => {
+                      if (closedPoller) throw new Error("Local schedule consumer is closing.");
+                      await consumer.handler(message, metadata);
+                    },
+                    {
+                      retry: (error, metadata) =>
+                        consumer.retry(error, metadata) ??
+                        (metadata.deliveryCount >= trigger.maxDeliveries
+                          ? { acknowledge: true }
+                          : { afterSeconds: trigger.retryAfterSeconds }),
+                    },
+                  );
+                }
+              }
+            } catch {
+            } finally {
+              if (!closedPoller) {
+                pollerTimer = setTimeout(() => void pollOnce(), 250);
+                pollerTimer.unref?.();
+              }
+            }
+          };
+          void pollOnce();
+          stopSchedulePoller = () => {
+            closedPoller = true;
+            if (pollerTimer !== undefined) clearTimeout(pollerTimer);
+          };
+        }
         await serverState.write({ id: serverId, pid: process.pid, url: httpServer.url });
         const previousBaseUrl = process.env.WORKFLOW_LOCAL_BASE_URL;
         const previousPort = process.env.PORT;
@@ -238,6 +306,7 @@ export function createInProcessDevelopmentServer(
         process.env.EVE_DEV_APP_ROOT = appRoot;
         process.env.EVE_DEV_CONTROL_URL = httpServer.url;
         restoreBaseUrl = () => {
+          stopSchedulePoller?.();
           if (previousBaseUrl === undefined) delete process.env.WORKFLOW_LOCAL_BASE_URL;
           else process.env.WORKFLOW_LOCAL_BASE_URL = previousBaseUrl;
           if (previousPort === undefined) delete process.env.PORT;
