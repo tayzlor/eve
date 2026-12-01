@@ -9,13 +9,16 @@ import {
   isCompiledChannel,
   type CompiledChannel,
 } from "#channel/compiled-channel.js";
+import { sessionAuthFromResult } from "#channel/auth/result.js";
 import { createCrossChannelToFn, type CrossChannelTarget } from "#channel/cross-channel-receive.js";
+import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { createChannelRouteArgs } from "#channel/route-args.js";
 import type { HttpRouteDefinition } from "#channel/routes.js";
 import { expectScheduleRun, ScheduleDispatcher } from "#channel/schedule.js";
 import type { Runtime, SessionAuthContext } from "#channel/types.js";
 import { eveChannel } from "#eve-channel/index.js";
-import { sessionCommandErrorResponse } from "#eve-channel/support.js";
+import { parseOptionalJsonRequest, rejectUnknownFields } from "#eve-channel/request.js";
+import { getEveChannelAuth, sessionCommandErrorResponse } from "#eve-channel/support.js";
 import type { EveAuthResult } from "#eve-channel/types.js";
 import { createInProcessRouteTools } from "#cli/dev/in-process-route-tools.js";
 import type { AgentInfoResult } from "#client/agent-info-types.js";
@@ -29,11 +32,17 @@ import { createLogger, logError } from "#internal/logging.js";
 import {
   EVE_DEV_DISPATCH_SCHEDULE_ROUTE_PATTERN,
   EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH,
+  EVE_DEV_SESSION_ROUTE_PATH,
 } from "#protocol/routes.js";
+import { EVE_SESSION_ID_HEADER } from "#protocol/session-http.js";
+import { localDev, routeAuth } from "#public/channels/auth.js";
 import { loadResolvedModuleExport } from "#runtime/resolve-helpers.js";
 import { createScheduleRegistrations } from "#runtime/schedules/register.js";
 import { loadResolvedCompiledSchedules } from "#runtime/schedules/resolve-schedule.js";
 import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
+import { InvalidSessionHistoryError, validateSessionHistory } from "#shared/session-history.js";
+import { parseToolStubs } from "#tool-stubs/rules.js";
+import { InvalidToolStubTargetError } from "#tool-stubs/validate-targets.js";
 
 const log = createLogger("cli.dev.in-process-http");
 
@@ -183,6 +192,88 @@ export async function startInProcessHttpServer(
       const revision =
         options.onReload !== undefined ? await options.onReload() : await liveAgent.revision();
       return Response.json({ ok: true, revision });
+    }
+    if (
+      request.method === "POST" &&
+      (pathname === `${EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH}/suspend` ||
+        pathname === `${EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH}/resume`)
+    ) {
+      return Response.json({ ok: true });
+    }
+    if (request.method === "POST" && pathname === EVE_DEV_SESSION_ROUTE_PATH) {
+      const localCaller = await localDev()(request);
+      if (!localCaller) {
+        return Response.json(
+          {
+            error: "Dev session creation is only available to local development callers.",
+            ok: false,
+          },
+          { status: 403 },
+        );
+      }
+      const eveChannel = allChannels.eve!;
+      const eveAuth = getEveChannelAuth(eveChannel);
+      const authResult: EveAuthResult | Response =
+        eveAuth === undefined ? localCaller : await routeAuth(request, eveAuth);
+      if (authResult instanceof Response) return authResult;
+      const auth = sessionAuthFromResult(authResult);
+      const payload = await parseOptionalJsonRequest(request);
+      if (payload instanceof Response) return payload;
+      if (payload.stubs !== undefined && authResult.allowToolStubs !== true) {
+        return Response.json(
+          { error: "Tool stubbing is not permitted for this caller.", ok: false },
+          { status: 403 },
+        );
+      }
+      const unknownField = rejectUnknownFields(payload, ["history", "stubs"]);
+      if (unknownField !== undefined) return unknownField;
+      let history: ReturnType<typeof validateSessionHistory>;
+      try {
+        history = validateSessionHistory(payload.history ?? []);
+      } catch (error) {
+        if (error instanceof InvalidSessionHistoryError) {
+          return Response.json({ error: error.message, ok: false }, { status: 400 });
+        }
+        throw error;
+      }
+      const stubs = payload.stubs === undefined ? undefined : parseToolStubs(payload.stubs);
+      if (stubs instanceof Response) return stubs;
+      const requestId = request.headers.get("x-vercel-id") ?? undefined;
+      const delivery = createChannelDeliveryMetadata({
+        channelKind: getChannelInstrumentationKind(eveChannel) ?? eveChannel.adapter.kind,
+        channelName: "eve",
+        requestId,
+      });
+      try {
+        const handle = await runtime.createSession({
+          adapter: eveChannel.adapter,
+          audienceAuth: auth,
+          auth,
+          capabilities: { requestInput: true },
+          channelName: "eve",
+          delivery,
+          input: { history },
+          requestId,
+          ...(stubs !== undefined && {
+            toolStubs: { rules: stubs, token: crypto.randomUUID() },
+          }),
+        });
+        return Response.json(
+          { ok: true, sessionId: handle.sessionId },
+          {
+            headers: {
+              "cache-control": "no-store",
+              [EVE_SESSION_ID_HEADER]: handle.sessionId,
+            },
+            status: 202,
+          },
+        );
+      } catch (error) {
+        if (error instanceof InvalidToolStubTargetError) {
+          return Response.json({ error: error.message, ok: false }, { status: 400 });
+        }
+        throw error;
+      }
     }
     const devSchedulePrefix = EVE_DEV_DISPATCH_SCHEDULE_ROUTE_PATTERN.replace(":scheduleId", "");
     if (request.method === "POST" && pathname.startsWith(devSchedulePrefix)) {
