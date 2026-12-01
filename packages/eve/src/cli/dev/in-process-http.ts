@@ -3,8 +3,10 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import { Readable } from "node:stream";
 
+import type { ChannelAdapter } from "#channel/adapter.js";
 import { createChannelOperations } from "#channel/channel-operations.js";
-import { isCompiledChannel } from "#channel/compiled-channel.js";
+import { isCompiledChannel, type CompiledChannel } from "#channel/compiled-channel.js";
+import { createCrossChannelToFn, type CrossChannelTarget } from "#channel/cross-channel-receive.js";
 import type { HttpRouteDefinition, RouteHandlerArgs } from "#channel/routes.js";
 import { createAttachSessionFn } from "#channel/session.js";
 import type { Runtime, SessionAuthContext } from "#channel/types.js";
@@ -28,6 +30,7 @@ export interface InProcessHttpServerOptions {
   readonly agent: SessionAgent;
   readonly agentInfo?: AgentInfoResult;
   readonly channel?: ReturnType<typeof eveChannel>;
+  readonly channels?: Readonly<Record<string, CompiledChannel>>;
   readonly getAgent?: () => SessionAgent;
   readonly caller?: SessionAuthContext;
   readonly host?: string;
@@ -55,46 +58,86 @@ export async function startInProcessHttpServer(
     principalType: "user",
     subject: "local-developer",
   };
-  const getAgent = options.getAgent ?? (() => agent);
-  const liveAgent =
-    options.getAgent === undefined
-      ? agent
-      : new Proxy(agent, {
-          get(_target, prop) {
-            const current = getAgent();
-            const value = Reflect.get(current, prop, current);
-            return typeof value === "function" ? value.bind(current) : value;
-          },
-        });
-  const channelName = "eve";
-  const release = holdSessionAgent(agent);
-  const runtime = createInProcessRuntime({ agent: liveAgent });
-  const channel =
+  const defaultEveChannel =
     options.channel ??
     eveChannel({
       auth: async (): Promise<EveAuthResult> => ({ ...caller, allowAgentInfo: true }),
     });
-  const adapter = isCompiledChannel(channel) ? channel.adapter : { kind: "http" };
-  const routes = channel.routes.flatMap((route) =>
-    route.transport === "websocket" ? [] : [route],
-  );
-  const operations = createChannelOperations({
-    adapter,
-    channelName,
-    runtime,
-    turnPolicy: channel.turnPolicy,
+  const allChannels: Record<string, CompiledChannel> = { ...(options.channels ?? {}) };
+  if (allChannels.eve === undefined && isCompiledChannel(defaultEveChannel)) {
+    allChannels.eve = defaultEveChannel;
+  }
+  const extraAdapters = new Map<string, ChannelAdapter>();
+  const crossChannelTargets: CrossChannelTarget[] = [];
+  for (const [name, ch] of Object.entries(allChannels)) {
+    const chAdapter: ChannelAdapter = isCompiledChannel(ch) ? ch.adapter : { kind: "http" };
+    extraAdapters.set(chAdapter.kind, chAdapter);
+    crossChannelTargets.push({
+      adapter: chAdapter,
+      definition: ch,
+      name,
+      receive: ch.receive,
+      turnPolicy: ch.turnPolicy,
+    });
+  }
+  const getAgent = options.getAgent ?? (() => agent);
+  let runtime!: ReturnType<typeof createInProcessRuntime>;
+  const liveAgent: SessionAgent = new Proxy(agent, {
+    get(_target, prop) {
+      if (prop === "crossChannelTargets") return crossChannelTargets;
+      if (prop === "crossChannelRuntime") return runtime;
+      const current = getAgent();
+      if (prop === "adapters") {
+        const merged = new Map(current.adapters.adaptersByKind);
+        for (const [kind, chAdapter] of extraAdapters) merged.set(kind, chAdapter);
+        return { adaptersByKind: merged };
+      }
+      const value = Reflect.get(current, prop, current);
+      return typeof value === "function" ? value.bind(current) : value;
+    },
   });
-  const attachSession = createAttachSessionFn(runtime, {
-    channelName,
-    turnPolicy: channel.turnPolicy,
-  });
+  const release = holdSessionAgent(agent);
+  runtime = createInProcessRuntime({ agent: liveAgent });
+  const to = createCrossChannelToFn(runtime, crossChannelTargets);
+  interface MountedRoute {
+    readonly adapter: ChannelAdapter;
+    readonly attachSession: ReturnType<typeof createAttachSessionFn>;
+    readonly channelName: string;
+    readonly operations: ReturnType<typeof createChannelOperations>;
+    readonly route: HttpRouteDefinition;
+  }
+  const mountedRoutes: MountedRoute[] = [];
+  for (const [name, ch] of Object.entries(allChannels)) {
+    const chAdapter: ChannelAdapter = isCompiledChannel(ch) ? ch.adapter : { kind: "http" };
+    const operations = createChannelOperations({
+      adapter: chAdapter,
+      channelName: name,
+      runtime,
+      turnPolicy: ch.turnPolicy,
+    });
+    const attachSession = createAttachSessionFn(runtime, {
+      channelName: name,
+      turnPolicy: ch.turnPolicy,
+    });
+    for (const route of ch.routes) {
+      if (route.transport === "websocket") continue;
+      mountedRoutes.push({
+        adapter: chAdapter,
+        attachSession,
+        channelName: name,
+        operations,
+        route,
+      });
+    }
+  }
   const unsupported = (what: string) => async (): Promise<never> => {
     throw new Error(`${what} isn't available on the in-process dev server.`);
   };
 
   const handleRequest = async (request: Request): Promise<Response> => {
     const pathname = new URL(request.url).pathname;
-    for (const route of routes) {
+    for (const mounted of mountedRoutes) {
+      const { adapter, attachSession, channelName, operations, route } = mounted;
       if (route.method !== request.method) continue;
       const params = matchRoute(route, pathname);
       if (params === undefined) continue;
@@ -113,9 +156,7 @@ export async function startInProcessHttpServer(
         readSkill: unsupported("Reading skill files"),
         requestIp: null,
         resolveSession: operations.resolveSession,
-        to: () => {
-          throw new Error("Cross-channel delivery isn't available on the in-process dev server.");
-        },
+        to,
         waitUntil: (task) => {
           void Promise.resolve(task).catch((error: unknown) =>
             logError(log, "in-process dev background task failed", error, { channelName }),

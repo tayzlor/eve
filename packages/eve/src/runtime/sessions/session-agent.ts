@@ -1,5 +1,7 @@
 import type { AgentRoster } from "#execution/agent-sessions/roster.js";
 import type { DynamicSubagentSelections } from "#execution/agent-sessions/target.js";
+import type { CrossChannelTarget } from "#channel/cross-channel-receive.js";
+import type { Runtime } from "#channel/types.js";
 import type { ContextReader } from "#context/key.js";
 import type { Definition } from "#definitions/definition.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
@@ -70,6 +72,8 @@ export interface SessionAgent {
   sandbox(): Promise<AgentSandbox | undefined>;
   connections(): readonly ResolvedConnectionDefinition[] | undefined;
   readonly compiled?: CompiledRuntimeAgentBundle;
+  readonly crossChannelRuntime?: Runtime;
+  readonly crossChannelTargets?: readonly CrossChannelTarget[];
 }
 
 export function runtimeNodeId(agent: Pick<SessionAgent, "nodeId">): string {

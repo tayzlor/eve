@@ -6,6 +6,7 @@ import {
   defaultDevelopmentExtensions,
   type DevelopmentExtensionSelection,
 } from "#compiler/development-extensions.js";
+import { isCompiledChannel, type CompiledChannel } from "#channel/compiled-channel.js";
 import type { AgentInfoResult } from "#client/agent-info-types.js";
 import { loadDevelopmentEnvironmentFiles } from "#cli/dev/environment.js";
 import {
@@ -157,11 +158,11 @@ export function createInProcessDevelopmentServer(
           interactiveClient: false,
         });
         devHandle = dev;
-        const channel = await loadAuthoredEveChannel(appRoot, join(appRoot, "agent"));
+        const channels = await loadAuthoredChannels(appRoot, join(appRoot, "agent"));
         httpServer = await startInProcessHttpServer({
           agent: dev.watched.agent,
           agentInfo: dev.initialAgentInfo,
-          channel,
+          ...(Object.keys(channels).length > 0 ? { channels } : {}),
           getAgent: () => dev.watched.agent,
           host: options.host,
           port: options.port,
@@ -202,29 +203,36 @@ export function createInProcessDevelopmentServer(
 
 const INSTRUMENTATION_EXT = /\.(ts|mts|cts|js|mjs|cjs)$/;
 
-async function loadAuthoredEveChannel(
+async function loadAuthoredChannels(
   appRoot: string,
   agentRoot: string,
-): Promise<Parameters<typeof startInProcessHttpServer>[0]["channel"]> {
-  const candidates = ["eve.ts", "eve.mts", "eve.js", "eve.mjs"];
-  for (const file of candidates) {
-    const entryPath = join(agentRoot, "channels", file);
+): Promise<Record<string, CompiledChannel>> {
+  const dir = join(agentRoot, "channels");
+  let entries: string[];
+  try {
+    entries = (await readdir(dir)).filter((name) => INSTRUMENTATION_EXT.test(name)).sort();
+  } catch {
+    return {};
+  }
+  const channels: Record<string, CompiledChannel> = {};
+  for (const file of entries) {
+    const channelName = file.replace(INSTRUMENTATION_EXT, "");
+    const entryPath = join(dir, file);
+    let mod: Record<string, unknown>;
     try {
-      let mod: Record<string, unknown>;
-      try {
-        mod = (await import(pathToFileURL(entryPath).href)) as Record<string, unknown>;
-      } catch (error) {
-        if ((error as { code?: unknown })?.code !== "ERR_MODULE_NOT_FOUND") throw error;
-        mod = await importReloadableModule({ appRoot, cacheBust: "channel-eve", entryPath });
-      }
-      if (mod.default !== undefined && typeof mod.default === "object" && mod.default !== null) {
-        return mod.default as Parameters<typeof startInProcessHttpServer>[0]["channel"];
-      }
+      mod = (await import(pathToFileURL(entryPath).href)) as Record<string, unknown>;
     } catch {
-      continue;
+      mod = await importReloadableModule({
+        appRoot,
+        cacheBust: `channel-${channelName}`,
+        entryPath,
+      });
+    }
+    if (isCompiledChannel(mod.default)) {
+      channels[channelName] = mod.default;
     }
   }
-  return undefined;
+  return channels;
 }
 
 async function loadInProcessInstrumentation(

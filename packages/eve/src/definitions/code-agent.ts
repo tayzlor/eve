@@ -133,7 +133,8 @@ function contentsOf(definition: CodeAgentDefinition): AgentContents {
       return skillDefinition(
         source("skill", "skills", name, async (ctx) => {
           const value = await evaluate(ctx);
-          return value === null ? null : brandSkill({ ...value });
+          if (value === null || value === undefined) return null;
+          return "content" in value ? brandSkill({ ...value }) : value;
         }),
       );
     }),

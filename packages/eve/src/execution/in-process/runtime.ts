@@ -20,6 +20,10 @@ import { sessionCommandHookToken } from "#execution/session-inbox/address.js";
 import { bootInitialOwner } from "#execution/session/owner-boot.js";
 import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
 import { runPreparedSession } from "#execution/session/program.js";
+import type {
+  SessionTimeoutControl,
+  SessionTimeoutInput,
+} from "#execution/session/timeout-control.js";
 import { holdSessionAgent } from "#runtime/sessions/session-agent.js";
 import { createUlid } from "#shared/ulid.js";
 import { createInProcessHost, type InProcessHost, type InProcessHostOptions } from "./host.js";
@@ -76,7 +80,10 @@ function runtimeOn(host: InProcessHost, config: SessionRuntimeConfig): InProcess
       {
         inboxTransport: inboxes.transportFor(sessionId),
         sessionWritable,
-        timeouts: () => undefined,
+        timeouts: (timeoutInput) =>
+          createInProcessTimeoutControl(timeoutInput, async (token, command) => {
+            await inboxes.deliver(token, command);
+          }),
         async settleContinuationConflict({ command, continuationToken: token }) {
           if (inboxes.holder(token) === undefined)
             throw new Error(`No session here holds continuation "${token}".`);
@@ -186,5 +193,62 @@ function runtimeOn(host: InProcessHost, config: SessionRuntimeConfig): InProcess
       host.runs.registerWorkflow(workflowId, workflowBody),
 
     dispose: () => host.dispose(),
+  };
+}
+
+function createInProcessTimeoutControl(
+  input: SessionTimeoutInput,
+  deliverTimeout: (
+    token: string,
+    command: { readonly kind: "session-timeout"; readonly ownerRunId: string },
+  ) => Promise<void>,
+): SessionTimeoutControl | undefined {
+  const { sessionId, timeoutMs } = input;
+  if (timeoutMs === false) return undefined;
+  let lastActivityAt =
+    input.deadline === undefined ? Date.now() : input.deadline.getTime() - timeoutMs;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let disposed = false;
+
+  const arm = (deadlineMs: number): void => {
+    if (timer !== undefined) clearTimeout(timer);
+    if (disposed) return;
+    timer = setTimeout(
+      () => {
+        timer = undefined;
+        if (disposed) return;
+        void deliverTimeout(sessionCommandHookToken(sessionId), {
+          kind: "session-timeout",
+          ownerRunId: sessionId,
+        }).catch(() => undefined);
+      },
+      Math.max(0, deadlineMs - Date.now()),
+    );
+    timer.unref?.();
+  };
+
+  return {
+    getDeadline: () => new Date(lastActivityAt + timeoutMs),
+    recordActivity() {
+      lastActivityAt = Date.now();
+    },
+    async start() {
+      arm(lastActivityAt + timeoutMs);
+    },
+    async handleTimerElapsed() {
+      const deadlineMs = lastActivityAt + timeoutMs;
+      if (Date.now() < deadlineMs) {
+        arm(deadlineMs);
+        return "extended";
+      }
+      return "expired";
+    },
+    async dispose() {
+      disposed = true;
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+    },
   };
 }

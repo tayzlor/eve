@@ -104,7 +104,22 @@ async function agentOf(
       `${where(manifest)}: "tool: ${JSON.stringify(config.tool)}" needs the agent's build: an agent defined in code exposes each subagent as a tool.`,
     );
   }
-  const sources = [...manifest.resolvedExtensions.map((mount) => mount.manifest), manifest];
+  for (const extension of manifest.extensions) {
+    await importExport(manifest, extension, options.appRoot, options.cacheBust);
+  }
+  const scopedSources: readonly {
+    readonly manifest: AgentSourceManifest;
+    readonly namespace?: string;
+  }[] = [
+    ...manifest.resolvedExtensions.flatMap((mount) => [
+      { manifest: mount.manifest, namespace: mount.namespace },
+      ...(mount.overrides !== undefined
+        ? [{ manifest: mount.overrides, namespace: mount.namespace }]
+        : []),
+    ]),
+    { manifest },
+  ];
+  const sources = scopedSources.map((entry) => entry.manifest);
   const { dynamicDefinitions: instructionDefinitions, staticInstructions } =
     await loadAllInstructions(sources, options.appRoot, options.cacheBust);
   const subagents: Record<string, SessionAgent> = {
@@ -179,9 +194,9 @@ async function agentOf(
     SkillDefinition | ((ctx: DynamicContext) => Promise<SkillDefinition | null>)
   > = {};
   const tools: Record<string, (ctx: DynamicContext) => Promise<AnyTool | null>> = {};
-  for (const sourceManifest of sources) {
+  for (const { manifest: sourceManifest, namespace } of scopedSources) {
     for (const source of sourcesOf(sourceManifest, "connection")) {
-      connections[source.connectionName] = lazy<unknown>(
+      connections[namespaced(namespace, source.connectionName)] = lazy<unknown>(
         sourceManifest,
         source,
         options.appRoot,
@@ -190,16 +205,16 @@ async function agentOf(
     }
     for (const source of sourcesOf(sourceManifest, "skill")) {
       if (source.sourceKind === "markdown") {
-        skills[slugOf(source)] = source.definition;
+        skills[namespaced(namespace, slugOf(source))] = source.definition;
       } else if (source.sourceKind === "module") {
-        skills[slugOf(source)] = lazy<SkillDefinition | null>(
+        skills[namespaced(namespace, slugOf(source))] = lazy<SkillDefinition | null>(
           sourceManifest,
           source,
           options.appRoot,
           options.cacheBust,
         );
       } else {
-        skills[source.name] = {
+        skills[namespaced(namespace, source.name)] = {
           content: source.content,
           deferred: source.deferred,
           description: source.description,
@@ -207,7 +222,7 @@ async function agentOf(
       }
     }
     for (const source of sourcesOf(sourceManifest, "tool")) {
-      tools[toolSlugOf(source)] = lazyTool(
+      tools[namespaced(namespace, toolSlugOf(source))] = lazyTool(
         sourceManifest,
         source,
         options.appRoot,
@@ -533,6 +548,10 @@ function staticModelResultOf(
     return selection;
   }
   return model as PublicAgentDynamicModelResult;
+}
+
+function namespaced(namespace: string | undefined, name: string): string {
+  return namespace === undefined ? name : `${namespace}__${name}`;
 }
 
 function toolSlugOf(source: { readonly logicalPath: string }): string {
