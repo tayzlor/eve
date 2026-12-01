@@ -94,7 +94,10 @@ function runtimeOn(host: InProcessHost, config: SessionRuntimeConfig): InProcess
       () => undefined,
     );
     running.set(sessionId, session);
-    void session.finally(() => running.delete(sessionId));
+    void session.finally(() => {
+      running.delete(sessionId);
+      if (entry.retention === 0) lines.expire(sessionId);
+    });
     return { claimedContinuation: true, sessionId };
   };
 
@@ -126,12 +129,22 @@ function runtimeOn(host: InProcessHost, config: SessionRuntimeConfig): InProcess
     async dispatchContinuation<TCommand extends SessionCommand>(
       input: DispatchContinuationInput<TCommand>,
     ): Promise<SessionCommandResult<TCommand>> {
+      if (input.command.kind === "prewarm") {
+        return { status: "unsupported" } as SessionCommandResult<TCommand>;
+      }
       return await host.deliverCommand(input.continuationToken, input.command);
     },
 
     async dispatchSession<TCommand extends SessionCommand>(
       input: DispatchSessionInput<TCommand>,
     ): Promise<SessionCommandResult<TCommand>> {
+      if (input.command.kind === "prewarm") {
+        const status =
+          inboxes.holder(sessionCommandHookToken(input.sessionId)) !== undefined
+            ? "ready"
+            : "no_active_session";
+        return { status } as SessionCommandResult<TCommand>;
+      }
       return await host.deliverCommand(sessionCommandHookToken(input.sessionId), input.command);
     },
 

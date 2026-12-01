@@ -60,6 +60,7 @@ export interface CodeAgentDefinition {
   };
   readonly modelCallsPerStep?: number;
   readonly reasoning?: AgentReasoningDefinition;
+  readonly retention?: "default" | 0;
   readonly version?: string;
 }
 
@@ -99,6 +100,7 @@ export function defineAgent(definition: CodeAgentDefinition): SessionAgent {
       settingsOf({
         modelCallsPerStep: definition.modelCallsPerStep,
         reasoning: definition.reasoning,
+        retention: definition.retention,
         sessionTimeoutMs: definition.limits?.sessionTimeoutMs,
         sessionUsage: () => definition.limits?.sessionUsage,
       }),

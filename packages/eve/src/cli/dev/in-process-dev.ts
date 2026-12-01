@@ -138,6 +138,7 @@ export function createInProcessDevelopmentServer(
 ): DevelopmentServer {
   let devHandle: InProcessDevHandle | undefined;
   let httpServer: InProcessHttpServerHandle | undefined;
+  let restoreBaseUrl: (() => void) | undefined;
 
   return {
     async start(): Promise<DevelopmentServerHandle> {
@@ -157,12 +158,24 @@ export function createInProcessDevelopmentServer(
           host: options.host,
           port: options.port,
         });
+        const previousBaseUrl = process.env.WORKFLOW_LOCAL_BASE_URL;
+        const previousPort = process.env.PORT;
+        process.env.WORKFLOW_LOCAL_BASE_URL = httpServer.url;
+        process.env.PORT = String(httpServer.port);
+        restoreBaseUrl = () => {
+          if (previousBaseUrl === undefined) delete process.env.WORKFLOW_LOCAL_BASE_URL;
+          else process.env.WORKFLOW_LOCAL_BASE_URL = previousBaseUrl;
+          if (previousPort === undefined) delete process.env.PORT;
+          else process.env.PORT = previousPort;
+        };
         return {
           appRoot,
           kind: "started",
           url: httpServer.url,
         };
       } catch (error) {
+        restoreBaseUrl?.();
+        restoreBaseUrl = undefined;
         await httpServer?.close().catch(() => undefined);
         await devHandle?.close().catch(() => undefined);
         httpServer = undefined;
@@ -171,6 +184,8 @@ export function createInProcessDevelopmentServer(
       }
     },
     async close(): Promise<void> {
+      restoreBaseUrl?.();
+      restoreBaseUrl = undefined;
       await httpServer?.close();
       await devHandle?.close();
     },

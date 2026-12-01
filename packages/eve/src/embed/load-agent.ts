@@ -230,6 +230,7 @@ async function agentOf(
     name: identity.name,
     nodeId: identity.nodeId,
     reasoning: config?.reasoning,
+    retention: config?.experimental?.workflow?.retention,
     sandbox: resolvedSandbox,
     skills,
     staticInstructions: staticInstructions.length === 0 ? undefined : staticInstructions,
