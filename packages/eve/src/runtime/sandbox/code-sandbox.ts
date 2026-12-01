@@ -1,3 +1,4 @@
+import type { SandboxTemplateResources } from "#execution/sandbox/prewarm.js";
 import { createSandboxProviderFiles } from "#execution/sandbox/provider-files.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
 import { defineSandbox, type SandboxSelector } from "#public/definitions/sandbox.js";
@@ -18,6 +19,8 @@ export interface CodeSandbox {
 export interface CodeSandboxOptions {
   readonly revision?: string;
   readonly appRoot?: string;
+  readonly resources?: SandboxTemplateResources;
+  readonly sandboxRoot?: string;
   readonly selector?: SandboxSelector;
   readonly workspaceEntries?: readonly string[];
 }
@@ -40,10 +43,10 @@ export function codeSandbox(
       return await provider.implementation.prepare(
         createSandboxPrepareContext({
           appRoot,
-          files: createSandboxProviderFiles(appRoot),
+          files: createSandboxProviderFiles(options.sandboxRoot ?? appRoot),
           log: () => {},
           provider,
-          resources: {},
+          resources: options.resources ?? {},
           sourceRevision: revision,
           storagePath: resolveSandboxCacheDirectory(appRoot),
         }),

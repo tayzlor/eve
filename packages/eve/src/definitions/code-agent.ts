@@ -248,9 +248,8 @@ function staticInstructionOf(content: string): StaticInstruction {
   return { content, name: "instructions", owner: { kind: "application" }, role: "system" };
 }
 
-function withContextWindow(
-  chosen: PublicAgentDynamicModelResult,
-): PublicAgentModelSelectionDefinition {
+function withContextWindow(chosen: PublicAgentDynamicModelResult): PublicAgentDynamicModelResult {
+  if (chosen === null || chosen === undefined) return chosen;
   const selection: PublicAgentModelSelectionDefinition =
     typeof chosen === "object" && "model" in chosen && !("modelId" in chosen)
       ? (chosen as PublicAgentModelSelectionDefinition)

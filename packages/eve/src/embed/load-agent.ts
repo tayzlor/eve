@@ -1,3 +1,4 @@
+import { readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -172,7 +173,7 @@ async function agentOf(
   ).flat();
   const resolvedSandbox =
     options.sandbox ??
-    (await loadCustomSandbox(manifest, options.appRoot, options.cacheBust, !identity.isRoot));
+    (await loadCustomSandbox(sources, options.appRoot, options.cacheBust, !identity.isRoot));
   const staticModel = loadedConfig.kind === "static" ? loadedConfig.config.model : undefined;
   const model: CodeAgentDefinition["model"] =
     loadedConfig.kind === "dynamic"
@@ -185,7 +186,7 @@ async function agentOf(
       ? []
       : eve.defaults({
           sandbox: resolvedSandbox,
-          without: identity.isRoot ? [] : ["agent"],
+          without: identity.isRoot && config?.tool !== false ? [] : ["agent"],
         });
   const connections: Record<string, (ctx: DynamicContext) => Promise<unknown>> = {};
   const skills: Record<
@@ -324,14 +325,26 @@ async function loadMemory(
 }
 
 async function loadCustomSandbox(
-  manifest: AgentSourceManifest,
+  sources: readonly AgentSourceManifest[],
   appRoot: string,
   cacheBust: string | undefined,
   allowParentInheritance: boolean,
 ): Promise<CodeSandbox | undefined> {
-  const sandboxes = sourcesOf(manifest, "sandbox");
-  if (sandboxes.length === 0) return undefined;
-  const source = sandboxes[0]!;
+  let matched:
+    | {
+        readonly manifest: AgentSourceManifest;
+        readonly source: ReturnType<typeof sourcesOf<"sandbox">>[number];
+      }
+    | undefined;
+  for (const sourceManifest of sources) {
+    const found = sourcesOf(sourceManifest, "sandbox")[0];
+    if (found !== undefined) {
+      matched = { manifest: sourceManifest, source: found };
+      break;
+    }
+  }
+  if (matched === undefined) return undefined;
+  const { manifest, source } = matched;
   const entryPath = join(manifest.agentRoot, source.logicalPath);
   const namespace =
     cacheBust === undefined
@@ -352,13 +365,65 @@ async function loadCustomSandbox(
       `${where(manifest)}: ${source.logicalPath} needs the agent's build (eve build): only independent sandboxes with an exported environment can load without a build.`,
     );
   }
-  const workspaceEntries = manifest.sandboxWorkspaces.map((entry) => entry.logicalPath);
+  const rootManifest = sources.at(-1)!;
+  const workspaceEntries = rootManifest.sandboxWorkspaces.map((entry) => entry.logicalPath);
+  const workspace = await collectDirectoryFiles(
+    join(rootManifest.agentRoot, "sandbox", "workspace"),
+  );
+  const skills = (await Promise.all(sources.map(collectManifestSkillFiles))).flat();
   return codeSandbox(environment, {
     appRoot,
+    resources: {
+      ...(skills.length > 0 && { skills }),
+      ...(workspace.length > 0 && { workspace }),
+    },
     revision: cacheBust === undefined ? "code:sandbox" : `code:sandbox:${cacheBust}`,
+    sandboxRoot: join(rootManifest.agentRoot, "sandbox"),
     selector,
     workspaceEntries,
   });
+}
+
+async function collectDirectoryFiles(
+  rootDir: string,
+  prefix = "",
+): Promise<readonly { readonly relativePath: string; readonly content: Buffer }[]> {
+  let entries;
+  try {
+    entries = await readdir(rootDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const files: { readonly relativePath: string; readonly content: Buffer }[] = [];
+  for (const entry of entries) {
+    const full = join(rootDir, entry.name);
+    const rel = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
+    if (entry.isDirectory()) {
+      files.push(...(await collectDirectoryFiles(full, rel)));
+    } else if (entry.isFile()) {
+      files.push({ content: await readFile(full), relativePath: rel });
+    }
+  }
+  return files;
+}
+
+async function collectManifestSkillFiles(
+  manifest: AgentSourceManifest,
+): Promise<readonly { readonly relativePath: string; readonly content: Buffer }[]> {
+  const files: { readonly relativePath: string; readonly content: Buffer }[] = [];
+  for (const source of sourcesOf(manifest, "skill")) {
+    if (source.sourceKind !== "markdown") continue;
+    const fullPath = join(manifest.agentRoot, source.logicalPath);
+    const skillName = slugOf(source);
+    if (source.logicalPath.endsWith("/SKILL.md")) {
+      for (const file of await collectDirectoryFiles(dirname(fullPath))) {
+        files.push({ content: file.content, relativePath: `${skillName}/${file.relativePath}` });
+      }
+    } else {
+      files.push({ content: await readFile(fullPath), relativePath: `${skillName}/SKILL.md` });
+    }
+  }
+  return files;
 }
 
 async function loadSubagent(

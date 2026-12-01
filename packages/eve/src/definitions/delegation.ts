@@ -39,7 +39,7 @@ export function subagentDefinitionOf(
   const logicalPath = `subagents/${name}/agent.ts`;
   const tool = createPreparedWorkflowToolHarnessDefinition(
     createPreparedRuntimeSubagentTool({
-      ...(options.deferred === true && { deferred: true }),
+      ...(options.deferred === true && { tool: "deferred" as const }),
       description,
       kind: "subagent",
       logicalPath,

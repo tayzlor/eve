@@ -1,3 +1,4 @@
+// @linux-only: exercises HostSandbox write_file and POSIX file watching
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
