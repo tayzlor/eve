@@ -28,6 +28,7 @@ interface StoredCounter {
   readonly nextSeq: number;
 }
 
+/** Options for `store()` and `memory()` actor hosts. */
 export interface StoreActorsOptions {
   readonly pollIntervalMs?: number;
   readonly now?: () => number;

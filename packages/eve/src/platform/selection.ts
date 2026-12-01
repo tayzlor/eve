@@ -37,6 +37,8 @@ export async function loadPlatformBuild(appRoot: string): Promise<Build> {
   return (await loadPlatformDeclaration(selectPlatformModule(appRoot))).build ?? {};
 }
 
+export { default as vercelPlatform } from "#platform/vercel/declaration.js";
+
 export function builtInPlatformBuild(): Build {
   return vercelBuild;
 }

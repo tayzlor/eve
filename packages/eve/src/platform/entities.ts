@@ -29,6 +29,7 @@ export interface DeploymentScope {
   readonly variant: string | null;
 }
 
+/** Platform deployment environment, host, and scope metadata. */
 export interface Deployment {
   environment(): DeploymentEnvironment | undefined;
   deploymentId(): string | undefined;
@@ -38,12 +39,14 @@ export interface Deployment {
   revision?(): DeploymentRevision | undefined;
 }
 
+/** Platform schedule trigger registration and delivery verification. */
 export interface Triggers {
   readonly schedules: ScheduleProvider;
 }
 
 type HostedSandboxEnvironment = (typeof VercelSandbox)["environment"];
 
+/** Platform sandbox and compute provider integration. */
 export interface Compute {
   readonly name: string;
   readonly selectByDefault?: boolean;
@@ -55,6 +58,7 @@ export interface Compute {
   ): ReturnType<HostedSandboxEnvironment>;
 }
 
+/** Platform document and blob storage integration. */
 export interface Storage {
   readonly documents?: MemoryDocumentBackend;
 }
@@ -69,6 +73,7 @@ export type OidcCallerVerdict =
   | Extract<RouteStrategyAuthenticationResult, { kind: "authenticated" | "caller-not-allowed" }>
   | { readonly kind: "continue"; readonly currentProject: boolean; readonly runtime: boolean };
 
+/** Platform caller identity and OIDC verification. */
 export interface Identity {
   verifyOidcCaller?(input: OidcCallerInput): OidcCallerVerdict;
 }
@@ -96,12 +101,14 @@ export function developmentIdentity(identity: Identity): DevelopmentIdentity | u
   ];
 }
 
+/** Platform outbound network and trusted callback headers. */
 export interface Network {
   self?(url: string, isTrustedOrigin: (url: URL) => boolean): Readonly<Record<string, string>>;
   peer?(routePath: string): WorkspaceAgentTransport | undefined;
   token?(): Promise<string>;
 }
 
+/** Platform telemetry and runtime span export hooks. */
 export interface Telemetry {
   readonly sessionAttribute?: string;
   spanProcessor?(): SpanProcessor;
@@ -112,6 +119,7 @@ export interface BuildPrewarm {
   failure?(providerName: string, error: unknown): Error | undefined;
 }
 
+/** Platform build output configuration and target detection. */
 export interface Build {
   readonly prewarm?: BuildPrewarm;
   readonly schedules?: { readonly kind: string };
@@ -130,6 +138,7 @@ export function usesPlatformOutput(build: Build): boolean {
   return (build as { readonly [PLATFORM_OUTPUT]?: () => boolean })[PLATFORM_OUTPUT]?.() === true;
 }
 
+/** Platform model-provider credential resolution. */
 export interface ModelCredentials {
   resolve(rejectedToken?: string): Promise<DevelopmentModelCredential>;
 }
