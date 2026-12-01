@@ -200,11 +200,11 @@ async function agentOf(
     ...sourcesOf(manifest, "tool").map((s) => join(manifest.agentRoot, s.logicalPath)),
     ...sourcesOf(manifest, "hook").map((s) => join(manifest.agentRoot, s.logicalPath)),
   ];
-  const hasSandbox =
-    sourcesOf(manifest, "sandbox").length > 0 &&
+  const hasAuthoredModules =
+    moduleEntries.length > 0 &&
     !manifest.agentRoot.includes("/node_modules/") &&
     !manifest.agentRoot.includes("\\node_modules\\");
-  const sharedLoader: BundledModuleLoader | undefined = hasSandbox
+  const sharedLoader: BundledModuleLoader | undefined = hasAuthoredModules
     ? createBundledModuleLoader({
         appRoot: options.appRoot,
         cacheBust: options.cacheBust ?? "init",

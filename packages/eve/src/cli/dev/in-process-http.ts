@@ -4,7 +4,11 @@ import type { AddressInfo } from "node:net";
 import { Readable } from "node:stream";
 
 import type { ChannelAdapter } from "#channel/adapter.js";
-import { isCompiledChannel, type CompiledChannel } from "#channel/compiled-channel.js";
+import {
+  getChannelInstrumentationKind,
+  isCompiledChannel,
+  type CompiledChannel,
+} from "#channel/compiled-channel.js";
 import { createCrossChannelToFn, type CrossChannelTarget } from "#channel/cross-channel-receive.js";
 import { createChannelRouteArgs } from "#channel/route-args.js";
 import type { HttpRouteDefinition } from "#channel/routes.js";
@@ -185,7 +189,7 @@ export async function startInProcessHttpServer(
           throw new Error("Compiled artifacts are not available in in-process dev mode.");
         },
         deliverySource: {
-          channelKind: adapter.kind,
+          channelKind: getChannelInstrumentationKind(mounted.channel) ?? adapter.kind,
           channelName,
           requestId: randomUUID(),
         },

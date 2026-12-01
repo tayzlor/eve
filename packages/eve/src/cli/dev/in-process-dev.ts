@@ -7,7 +7,11 @@ import {
   defaultDevelopmentExtensions,
   type DevelopmentExtensionSelection,
 } from "#compiler/development-extensions.js";
-import { isCompiledChannel, type CompiledChannel } from "#channel/compiled-channel.js";
+import {
+  isCompiledChannel,
+  setChannelInstrumentationKind,
+  type CompiledChannel,
+} from "#channel/compiled-channel.js";
 import type { AgentInfoResult } from "#client/agent-info-types.js";
 import { loadDevelopmentEnvironmentFiles } from "#cli/dev/environment.js";
 import {
@@ -15,6 +19,8 @@ import {
   type InProcessHttpServerHandle,
 } from "#cli/dev/in-process-http.js";
 import type { SessionAuthContext } from "#context/keys.js";
+import { discoverAgent } from "#discover/discover-agent.js";
+import { sourcesOf } from "#discover/manifest.js";
 import { importReloadableModule } from "#embed/import-ts-module.js";
 import { createSession, type EmbeddedSession } from "#embed/session.js";
 import { watchAgent, type WatchAgentReloadEvent, type WatchedAgent } from "#embed/watch-agent.js";
@@ -273,6 +279,9 @@ async function loadAuthoredChannels(
       });
     }
     if (isCompiledChannel(mod.default)) {
+      if (channelName !== "eve") {
+        setChannelInstrumentationKind(mod.default, `channel:${channelName}`);
+      }
       channels[channelName] = mod.default;
     }
   }
@@ -373,6 +382,49 @@ async function readInitialAgentInfo(
               },
             },
           };
+    const discovered = await discoverAgent({ agentRoot, appRoot }).catch(() => undefined);
+    const schedules: AgentInfoResult["schedules"] =
+      discovered === undefined
+        ? []
+        : await Promise.all(
+            sourcesOf(discovered.manifest, "schedule").map(async (source) => {
+              const name = source.logicalPath.replace(/^schedules\//, "").replace(/\.[^.]+$/, "");
+              let def:
+                | { readonly content?: string; readonly cron?: string; readonly timezone?: string }
+                | undefined = source.sourceKind === "markdown" ? source.definition : undefined;
+              if (source.sourceKind === "module") {
+                try {
+                  const full = join(agentRoot, source.logicalPath);
+                  const loaded = (await import(pathToFileURL(full).href).catch(() =>
+                    importReloadableModule({ appRoot, cacheBust: "info", entryPath: full }),
+                  )) as { default?: { readonly cron?: string; readonly timezone?: string } };
+                  def = loaded.default;
+                } catch {
+                  def = undefined;
+                }
+              }
+              return {
+                binding: {
+                  backing: {
+                    externalDependencies: [],
+                    kind: "filesystem" as const,
+                    sourcePath: join(agentRoot, source.logicalPath),
+                  },
+                  logicalPath: source.logicalPath,
+                  owner: { kind: "application" as const },
+                },
+                cron: def?.cron ?? "",
+                hasRun: source.sourceKind === "module",
+                logicalPath: source.logicalPath,
+                markdown: def?.content ?? "",
+                name,
+                owner: { kind: "application" as const },
+                sourceId: source.sourceId,
+                sourceKind: source.sourceKind,
+                ...(def?.timezone !== undefined && { timezone: def.timezone }),
+              };
+            }),
+          );
     return {
       agent: {
         agentRoot,
@@ -418,7 +470,7 @@ async function readInitialAgentInfo(
         sourceId: "sandbox.ts",
         sourceKind: "module",
       },
-      schedules: [],
+      schedules,
       skills: { dynamic: [], static: [] },
       subagents: { local: [], total: 0 },
       tools: { dynamic: [], static: [] },

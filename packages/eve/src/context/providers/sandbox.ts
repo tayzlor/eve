@@ -35,10 +35,8 @@ async function selectSessionSandbox(input: {
   const adapterState = input.channelState as Record<string, unknown> | undefined;
   const parentSandboxState = adapterState?.parentSandboxState as SandboxState | undefined;
   const inheritsParent = sandbox.registry.sandbox?.definition.kind === "parent";
-  const isIndependent = sandbox.registry.sandbox?.definition.kind === "independent";
   const ownerSandboxSessionId = adapterState?.sandboxSessionId as string | undefined;
-  const reusesOwnerSandbox =
-    !isIndependent && (inheritsParent || ownerSandboxSessionId !== undefined);
+  const reusesOwnerSandbox = inheritsParent || ownerSandboxSessionId !== undefined;
   return {
     agent: input.agent,
     ownsSandbox: !reusesOwnerSandbox,
