@@ -8,7 +8,7 @@ import type { CreateRuntime } from "#execution/node-step.js";
 import type { AuthorizationCallbackPayload } from "#execution/session-inbox/inbox.js";
 import type { SessionLineStore } from "#execution/session-line-store.js";
 import type { SubscriptionOwners } from "#runtime/subscriptions/owners.js";
-import { eveGlobal } from "#shared/eve-global.js";
+import { builtInHosts } from "#runtime/app.js";
 import { HookNotFoundError, isRunNotFound, isRunTargetGone } from "#shared/run-errors.js";
 
 export interface HostedRoute {
@@ -41,14 +41,26 @@ export interface DurableHost {
   readonly subscriptions: SubscriptionOwners;
 }
 
-interface Hosts {
+export interface ProcessHosts {
   readonly routes: Set<HostedRoute>;
   readonly streams: Map<string, SessionLineStore>;
   durable?: DurableHost;
 }
 
-function hosts(): Hosts {
-  return eveGlobal("eve.hosts", () => ({ routes: new Set(), streams: new Map() }));
+export function createProcessHosts(): ProcessHosts {
+  return { routes: new Set(), streams: new Map() };
+}
+
+export function stepAttemptOfHosts(state: ProcessHosts): number | undefined {
+  for (const route of state.routes) {
+    const attempt = route.stepAttempt?.();
+    if (attempt !== undefined) return attempt;
+  }
+  return state.durable?.stepAttempt();
+}
+
+function hosts(): ProcessHosts {
+  return builtInHosts();
 }
 
 export function registerHost(route: HostedRoute): () => void {
@@ -94,11 +106,7 @@ export function isRetriedStep(): boolean {
 }
 
 function stepAttempt(): number | undefined {
-  for (const route of hosts().routes) {
-    const attempt = route.stepAttempt?.();
-    if (attempt !== undefined) return attempt;
-  }
-  return hosts().durable?.stepAttempt();
+  return stepAttemptOfHosts(hosts());
 }
 
 export async function deliverToHostedHook(token: string, payload: unknown): Promise<boolean> {

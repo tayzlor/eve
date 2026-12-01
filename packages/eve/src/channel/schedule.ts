@@ -19,7 +19,7 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, OccurrenceIdKey, ScheduleIdKey, ScheduleInstanceKey } from "#context/keys.js";
 import { expectFunction } from "#internal/authored-module.js";
 import { PermanentScheduleMessageError } from "#internal/schedules/permanent-error.js";
-import { processPlatformNow } from "#platform/process.js";
+import { ambientPlatform } from "#context/app.js";
 import type {
   ScheduleDefinition,
   ScheduleHandlerArgs,
@@ -194,7 +194,7 @@ export class ScheduleDispatcher {
     const sessions: Delivery[] = [];
     const waitUntilTasks: Promise<unknown>[] = [];
     const toChannel = createCrossChannelToFn(runtime, toCrossChannelTargets(this.channels), {
-      acceptedDeploymentId: processPlatformNow().deployment.deploymentId(),
+      acceptedDeploymentId: ambientPlatform().deployment.deploymentId(),
     });
     return {
       args: {
