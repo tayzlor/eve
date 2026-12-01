@@ -33,7 +33,9 @@ export interface InProcessHttpServerOptions {
   readonly getAgent?: () => SessionAgent;
   readonly caller?: SessionAuthContext;
   readonly host?: string;
+  readonly onReload?: () => Promise<string>;
   readonly port?: number;
+  readonly readRevision?: () => Promise<string>;
   readonly serverId?: string;
 }
 
@@ -151,12 +153,20 @@ export async function startInProcessHttpServer(
       const webhookResponse = await dispatchInProcessWebhook(token, request);
       if (webhookResponse !== undefined) return webhookResponse;
     }
+    if (request.method === "GET" && pathname === EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH) {
+      const revision = (await options.readRevision?.()) ?? (await liveAgent.revision());
+      return Response.json({
+        revision,
+        ...(options.serverId !== undefined && { serverId: options.serverId }),
+      });
+    }
     if (
-      request.method === "GET" &&
-      pathname === EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH &&
-      options.serverId !== undefined
+      request.method === "POST" &&
+      pathname === `${EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH}/rebuild`
     ) {
-      return Response.json({ serverId: options.serverId });
+      const revision =
+        options.onReload !== undefined ? await options.onReload() : await liveAgent.revision();
+      return Response.json({ ok: true, revision });
     }
     for (const mounted of mountedRoutes) {
       const { adapter, channelName, route } = mounted;

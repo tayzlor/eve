@@ -181,6 +181,15 @@ export function createInProcessDevelopmentServer(
           interactiveClient: false,
         });
         devHandle = dev;
+        let generation = 0;
+        let lastAgent = dev.watched.agent;
+        const currentRevision = async () => {
+          if (dev.watched.agent !== lastAgent) {
+            lastAgent = dev.watched.agent;
+            generation += 1;
+          }
+          return `${await dev.watched.agent.revision()}:${generation}`;
+        };
         const channels = await loadAuthoredChannels(appRoot, join(appRoot, "agent"));
         httpServer = await startInProcessHttpServer({
           agent: dev.watched.agent,
@@ -189,7 +198,12 @@ export function createInProcessDevelopmentServer(
           ...(Object.keys(channels).length > 0 ? { channels } : {}),
           getAgent: () => dev.watched.agent,
           host: options.host,
+          onReload: async () => {
+            await dev.watched.reload();
+            return await currentRevision();
+          },
           port: options.port,
+          readRevision: currentRevision,
           serverId,
         });
         await serverState.write({ id: serverId, pid: process.pid, url: httpServer.url });
