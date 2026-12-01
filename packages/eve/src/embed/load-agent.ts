@@ -47,6 +47,8 @@ export async function loadAgent(
   (globalThis as Record<PropertyKey, unknown>)[inProcessCompileKey] = true;
   let compileResult: Awaited<ReturnType<typeof compileAgentInWorkspace>>["compileResult"];
   let moduleGraph: Awaited<ReturnType<typeof compileAgentInWorkspace>>["moduleGraph"];
+  let compiledArtifactsSource: ReturnType<typeof createDiskRuntimeCompiledArtifactsSource>;
+  let moduleMap: CompiledModuleMap;
   try {
     ({ compileResult, moduleGraph } = await compileAgentInWorkspace({
       artifactLocations: {
@@ -56,6 +58,14 @@ export async function loadAgent(
       developmentExtensions: options.developmentExtensions,
       startPath: agentRoot,
     }));
+    compiledArtifactsSource = createDiskRuntimeCompiledArtifactsSource(snapshotRoot, {
+      sandboxAppRoot: appRoot,
+    });
+    moduleMap = await loadCompiledModuleMapFromAuthoredSource({
+      authoredAppRoot: appRoot,
+      compiledArtifactsSource,
+      moduleGraph,
+    });
   } finally {
     if (prevInProcessCompile === undefined) {
       delete (globalThis as Record<PropertyKey, unknown>)[inProcessCompileKey];
@@ -63,15 +73,6 @@ export async function loadAgent(
       (globalThis as Record<PropertyKey, unknown>)[inProcessCompileKey] = prevInProcessCompile;
     }
   }
-
-  const compiledArtifactsSource = createDiskRuntimeCompiledArtifactsSource(snapshotRoot, {
-    sandboxAppRoot: appRoot,
-  });
-  const moduleMap = await loadCompiledModuleMapFromAuthoredSource({
-    authoredAppRoot: appRoot,
-    compiledArtifactsSource,
-    moduleGraph,
-  });
   const graph = await resolveRuntimeAgentGraph({
     manifest: compileResult.manifest,
     moduleMap,

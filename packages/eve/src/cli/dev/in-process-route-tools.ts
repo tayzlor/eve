@@ -1,7 +1,12 @@
 import { join } from "node:path";
 import { asSchema } from "ai";
 
-import type { AgentDescription, AgentToolDescription } from "#channel/agent-description.js";
+import { withAgentApprovalOnEntries } from "#approval/agent.js";
+import {
+  describeCompiledAgent,
+  type AgentDescription,
+  type AgentToolDescription,
+} from "#channel/agent-description.js";
 import type { InvokeToolFn, InvokeToolOptions, InvokeToolResult } from "#channel/invoke-tool.js";
 import { isAnonymousPrincipal } from "#channel/principal-identity.js";
 import {
@@ -15,7 +20,11 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, InitiatorAuthKey, SandboxKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import { draftOf } from "#definitions/combine.js";
 import { contributionsOf } from "#definitions/kernel.js";
+import { resolveAgentApproval } from "#execution/effective-agent-config.js";
+import { invokeTool as invokeCompiledTool } from "#execution/invoke-tool.js";
+import { createNodeHarnessTools } from "#execution/node-step.js";
 import { ensureSandboxAccess } from "#execution/sandbox/ensure.js";
+import { loadCompiledManifest } from "#runtime/loaders/manifest.js";
 import { deriveToolSessionId, validateToolSessionKey } from "#execution/tool-session/id.js";
 import { AuthorizationHookKey, isAuthorizationSignal } from "#harness/authorization.js";
 import { requireClearance } from "#harness/clearance.js";
@@ -25,7 +34,7 @@ import { checkToolCallInput, toolCallModelOutput } from "#harness/tool-call-io.j
 import { normalizeToolJsonOutput } from "#harness/tool-model-output.js";
 import { decideApproval } from "#harness/tools.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+import { runtimeNodeId, type SessionAgent } from "#runtime/sessions/session-agent.js";
 import { toErrorMessage } from "#shared/errors.js";
 import type { JsonObject } from "#shared/json.js";
 import { createUlid } from "#shared/ulid.js";
@@ -86,6 +95,13 @@ export function createInProcessRouteTools(input: {
   }
 
   async function describe(): Promise<AgentDescription> {
+    const currentAgent = input.getAgent();
+    if (currentAgent.compiled !== undefined) {
+      const manifest = await loadCompiledManifest({
+        compiledArtifactsSource: currentAgent.compiled.compiledArtifactsSource,
+      });
+      return describeCompiledAgent(manifest);
+    }
     const container = new ContextContainer();
     container.set(SessionIdKey, "describe");
     const { agent, draft } = await evaluateDraft(container);
@@ -134,6 +150,34 @@ export function createInProcessRouteTools(input: {
     toolInput: unknown,
     options: InvokeToolOptions,
   ): Promise<InvokeToolResult> {
+    const currentAgent = input.getAgent();
+    if (currentAgent.compiled !== undefined) {
+      const bundle = currentAgent.compiled;
+      await currentAgent.sandbox();
+      const manifest = await loadCompiledManifest({
+        compiledArtifactsSource: bundle.compiledArtifactsSource,
+      });
+      const node = bundle.graph.root;
+      const tools = withAgentApprovalOnEntries(
+        createNodeHarnessTools({ node }),
+        resolveAgentApproval(bundle),
+      );
+      return await invokeCompiledTool(
+        {
+          agentName: currentAgent.name ?? currentAgent.id,
+          bundle,
+          callbackBaseUrl: process.env.WORKFLOW_LOCAL_BASE_URL ?? "http://127.0.0.1:3000",
+          compiledArtifactsSource: bundle.compiledArtifactsSource,
+          manifest,
+          nodeId: node.nodeId,
+          sandboxRegistry: node.sandboxRegistry,
+          tools,
+        },
+        name,
+        toolInput,
+        options,
+      );
+    }
     if (options.key !== undefined) {
       if (isAnonymousPrincipal(options.auth)) {
         return { outcome: "rejected", reason: "anonymous-keyed-session" };
@@ -188,7 +232,7 @@ export function createInProcessRouteTools(input: {
         ? undefined
         : await ensureSandboxAccess({
             ...agentSandbox.template,
-            nodeId: agent.nodeId ?? "root",
+            nodeId: runtimeNodeId(agent),
             ownsSandbox: options.key === undefined,
             registry: agentSandbox.registry,
             sessionId,
