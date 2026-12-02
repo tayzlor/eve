@@ -147,7 +147,7 @@ The tests exercise privacy, source pagination, waiting sessions, quality gates, 
 
 `test:scenario` installs a packed tarball and the built workspace eve package
 with a clean npm install in a fresh app, then compiles every contribution.
-It verifies installation without the optional Postgres driver. The offline build
+It verifies installation without the optional Postgres driver, including an `eve eval` that mounts the default Blob backend. The offline build
 skips Sandbox prewarming; its output is not deployable. Set
 `EVE_SELF_IMPROVEMENT_HOSTED_CONSUMER=1` with private Vercel Sandbox credentials to
 exercise template preparation. Actual checkout is tested by

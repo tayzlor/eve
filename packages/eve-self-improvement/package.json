@@ -93,7 +93,6 @@
       "source": "./extension",
       "dist": "./dist/extension",
       "externalDependencies": [
-        "pg",
         "@vercel/sandbox"
       ]
     }

@@ -46,6 +46,15 @@ try {
   );
   assert.equal(packedManifest.name, "@eve/self-improvement");
   assert.equal(packedManifest.dependencies.pg, undefined);
+  assert.deepEqual(packedManifest.eve.extension.externalDependencies, ["@vercel/sandbox"]);
+  const distributionManifest = JSON.parse(
+    run("tar", ["-xOf", tarball, "package/dist/extension/_manifest.json"], directory),
+  );
+  assert.deepEqual(
+    distributionManifest.build?.externalDependencies,
+    ["@vercel/sandbox"],
+    "Built extension still requires the optional Postgres driver at mount time",
+  );
   const [eve] = JSON.parse(
     npm(
       ["pack", "--ignore-scripts", "--json", "--pack-destination", directory],
@@ -96,6 +105,20 @@ export default selfImprovement({
   await writeFile(
     path.join(directory, "agent", "instrumentation", "otel.ts"),
     'export { privateTelemetry as default } from "@eve/self-improvement/telemetry";\n',
+  );
+  await mkdir(path.join(directory, "evals"), { recursive: true });
+  await writeFile(
+    path.join(directory, "evals", "evals.config.ts"),
+    'import { defineEvalConfig } from "eve/evals";\nexport default defineEvalConfig({});\n',
+  );
+  await writeFile(
+    path.join(directory, "evals", "mount.eval.ts"),
+    `import { defineEval } from "eve/evals";
+export default defineEval({
+  description: "Mount the extension without the optional Postgres driver.",
+  test: () => {},
+});
+`,
   );
   await writeFile(
     path.join(directory, "public-api.ts"),
@@ -162,6 +185,11 @@ export const publisher: NonNullable<NonNullable<SelfImprovementOptions["verifica
   );
   run(
     process.execPath,
+    [path.join(directory, "node_modules", "eve", "bin", "eve.js"), "eval", "--strict"],
+    directory,
+  );
+  run(
+    process.execPath,
     [
       "--input-type=module",
       "-e",
@@ -182,8 +210,9 @@ await closeStores();`,
   console.log(
     JSON.stringify({
       status: "passed",
-      check: "fresh packed consumer install/build",
+      check: "fresh packed consumer install/build/eval",
       postgresDriver: "not installed",
+      eval: "mounted without pg",
       publicTypes: "passed without skipLibCheck or optional storage SDK types",
       sandboxPrewarm: process.env.EVE_SELF_IMPROVEMENT_HOSTED_CONSUMER
         ? "hosted"
