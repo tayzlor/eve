@@ -38,7 +38,12 @@ import {
   rejectsCredential,
   isContextOverflowError,
 } from "#harness/model-call/errors.js";
-import { type ModelProfile, resolveModelProfile } from "#harness/model-profile.js";
+import { modelIdentity, type ModelProfile, resolveModelProfile } from "#harness/model-profile.js";
+import {
+  holdsOpenAICompaction,
+  pinnedToOpenAI,
+  withoutOpenAICompaction,
+} from "#shared/openai-compaction-item.js";
 import { awaitsProviderToolResult } from "#shared/provider-tool-history.js";
 import { estimateRequestEnvelope } from "#harness/request-envelope.js";
 import { summarizeKnownError } from "#harness/semantic-errors/index.js";
@@ -151,6 +156,13 @@ export class ModelCaller {
     this.input = input;
 
     this.profile = resolveModelProfile(input.model, stepReference(step).promptCache);
+    if (this.profile.nativeCompaction === undefined && holdsOpenAICompaction(prompt.messages)) {
+      const { provider, modelId } = modelIdentity(input.model);
+      log.warn(
+        `The history holds an OpenAI compaction record that ${provider} ${modelId} cannot read, so eve leaves it out of the request and the model loses what it held. Switch back to the OpenAI Responses API, or compact again with a text strategy.`,
+        { sessionId: step.session.sessionId },
+      );
+    }
     this.attributionHeaders = buildGatewayAttributionHeaders(
       this.profile,
       step.config.runtimeIdentity,
@@ -257,6 +269,22 @@ export class ModelCaller {
     await step.apply(retryRun({ attempt, error: modelCallErrorInfo(error), runId, usage }));
   }
 
+  private readable<Message extends { readonly role: string; readonly content: unknown }>(
+    messages: readonly Message[],
+  ): readonly Message[] {
+    return this.profile.nativeCompaction === undefined
+      ? withoutOpenAICompaction(messages)
+      : messages;
+  }
+
+  private holdsRecordForGateway(): boolean {
+    return (
+      this.profile.gateway &&
+      this.profile.nativeCompaction !== undefined &&
+      holdsOpenAICompaction(this.request.history)
+    );
+  }
+
   async failIfCompactionFailed(): Promise<StepResult | undefined> {
     if (this.compactionFailure === undefined) return undefined;
     const { error } = this.compactionFailure;
@@ -320,7 +348,7 @@ export class ModelCaller {
     this.request = {
       history: messages.record,
       historyState: messages.historyState,
-      nonSystemMessages: messages.view,
+      nonSystemMessages: this.readable(messages.view),
     };
   }
 
@@ -348,7 +376,7 @@ export class ModelCaller {
     });
     await this.buildRequest();
     this.requestEnvelopeTokens = await estimateRequestEnvelope({
-      history: this.projectedMessages,
+      history: this.readable(this.projectedMessages),
       ...this.framing(options, this.request.nonSystemMessages),
       tools,
     });
@@ -389,6 +417,10 @@ export class ModelCaller {
     const { step } = this;
     const { generation, model } = this.input;
     const tools = await this.compact(options, await this.prepare(options));
+    const reference = stepReference(step);
+    const requestReference = this.holdsRecordForGateway()
+      ? { ...reference, providerOptions: pinnedToOpenAI(reference.providerOptions) }
+      : reference;
     const attemptIndex = this.attemptIndex++;
     await this.input.startRun(attemptIndex);
     this.started = attemptIndex;
@@ -425,7 +457,7 @@ export class ModelCaller {
 
     const hooks = buildStepHooks({
       auth: step.ctx.get(AuthKey) ?? null,
-      model: stepReference(step),
+      model: requestReference,
       profile: this.profile,
       session: step.session,
     });

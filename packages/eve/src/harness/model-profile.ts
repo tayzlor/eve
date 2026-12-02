@@ -5,12 +5,17 @@ import type {
   AnthropicPromptCacheTtl,
 } from "#shared/agent-definition.js";
 
+export interface NativeCompactionProfile {
+  readonly kind: "openai";
+}
+
 export interface ModelProfile {
   readonly gateway: boolean;
   readonly provider: string;
   readonly anthropicCache: { readonly ttl: AnthropicPromptCacheTtl } | undefined;
   readonly filesOutsideToolResults: boolean;
   readonly googleSearchDropsTools: boolean;
+  readonly nativeCompaction: NativeCompactionProfile | undefined;
 }
 
 export function modelIdentity(model: LanguageModel): {
@@ -37,6 +42,7 @@ export function resolveModelProfile(
       filesOutsideToolResults: false,
       gateway: true,
       googleSearchDropsTools: PRE_GEMINI_3_MODEL.test(modelId),
+      nativeCompaction: resolveNativeCompaction(vendor),
       provider: vendor,
     };
   }
@@ -49,8 +55,14 @@ export function resolveModelProfile(
     filesOutsideToolResults: provider.endsWith(".chat") || provider.includes("openai-compatible"),
     gateway: false,
     googleSearchDropsTools: PRE_GEMINI_3_MODEL.test(modelId),
+    nativeCompaction:
+      provider === "openai.responses" ? resolveNativeCompaction("openai") : undefined,
     provider: topLevelProvider,
   };
+}
+
+function resolveNativeCompaction(vendor: string): NativeCompactionProfile | undefined {
+  return vendor === "openai" ? { kind: "openai" } : undefined;
 }
 
 const PRE_GEMINI_3_MODEL =

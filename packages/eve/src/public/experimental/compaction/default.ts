@@ -9,8 +9,10 @@ import {
   estimateRatioOf,
   summaryRatioOf,
   isRecompacting,
+  withCompactionInternals,
 } from "#shared/compaction-strategy.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
+import { splitAtOpenAICompaction } from "#shared/openai-compaction-item.js";
 
 import {
   assertThreshold,
@@ -116,7 +118,7 @@ export function defaultCompaction(
     return messages as StoredHistoryMessage[];
   };
 
-  return async (ctx) => {
+  const compactOwn = async (ctx: CompactionContext) => {
     const window = ctx.model.contextWindowTokens;
     const own = budgetAt(window, fraction);
     const scope = { sessionId: ctx.session.id };
@@ -147,6 +149,20 @@ export function defaultCompaction(
         `The agent's system prompt, tools, memory and context leave no room for the conversation in this model's ~${window}-token context window. Shorten the instructions, remove tools or trim memory.`,
       );
     }
+  };
+
+  return async (ctx) => {
+    const { kept, rest } = splitAtOpenAICompaction(ctx.history);
+    if (kept.length === 0) return await compactOwn(ctx);
+    if (rest.length === 0) return undefined;
+    const summarized = await compactOwn(
+      withCompactionInternals(
+        { ...ctx, fixedTokens: ctx.fixedTokens + ctx.estimate(kept), history: rest },
+        { estimateRatio: estimateRatioOf(ctx), recompacting: isRecompacting(ctx) },
+      ),
+    );
+    if (summarized === undefined) return undefined;
+    return [...kept, ...summarized];
   };
 }
 

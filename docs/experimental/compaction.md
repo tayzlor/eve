@@ -72,7 +72,7 @@ Without a strategy, eve runs the same compaction as `below()`, and retries the c
 
 ## What eve checks
 
-eve checks every result before it applies it, for every strategy. A result fails the compaction, and leaves the history as it was, when it drops a tool call's result or a call, puts a checkpoint after other messages, removes a user message's `kind`, or doesn't fit within the model's context window beside the instructions, tools and recall. In development and tests, a strategy that compacts what it already returned fails too. A failure leaves the history as it was.
+eve checks every result before it applies it, for every strategy. A result fails the compaction, and leaves the history as it was, when it drops a tool call's result or a call, puts a checkpoint after other messages (a checkpoint goes first, or right after the last OpenAI compaction record), removes a user message's `kind`, or doesn't fit within the model's context window beside the instructions, tools and recall. In development and tests, a strategy that compacts what it already returned fails too. A failure leaves the history as it was.
 
 What the model answers next is up to the strategy. Keep the turn's latest user message, or carry it in the summary and add a message, such as an `"execution.continuation"`, that tells the model to go on.
 
@@ -81,3 +81,14 @@ What the model answers next is up to the strategy. Keep the turn's latest user m
 `defaultCompaction({ model?, instructions?, threshold? })` is eve's text compaction as a helper, and what `below()` runs with the agent's `compaction` options. It caps oversized tool results in older history, and summarizes the older history when capping doesn't fit. `model` writes the summary with another model, `instructions` adds to eve's checkpoint prompt, and `threshold` is the fraction of the window at which it compacts, 0.9 by default. It counts the checkpoint prompt it adds, so it starts before the conversation alone reaches the threshold.
 
 `withoutInjected(history)` removes the messages eve adds to every request (memory, instructions, state and the previous checkpoint) from a history you send. eve adds them again after the compaction.
+
+## Compaction on OpenAI models
+
+On an OpenAI Responses model (`openai("gpt-...")` or an `"openai/gpt-..."` AI Gateway id), eve's own compaction, and so `below()`, asks OpenAI to compact. eve sends the turn's request, instructions and tools included, with OpenAI's `compaction_trigger`. OpenAI answers with an encrypted record of the history. eve stores the record, followed by the turn's latest user message, as the history and sends both with every later request, so the model keeps its working state where a text summary would drop it. Nothing needs configuring. Setting `compaction.model` on the agent keeps text compaction, because OpenAI's record comes from the model that answers the turn.
+
+- The compaction request is the stored history plus the trigger. It holds none of the memory, client context or announcements eve projects into each request, and eve adds them again after the compaction. It carries the turn's prompt cache key, so it reads the cache the turn built.
+- A failed call, or an answer without a record, logs a warning and compacts with a text summary instead. The summary keeps the record and what precedes it first, then adds a checkpoint that covers only what follows, so it never drops what the record holds.
+- eve keeps the latest user message after the record because the record folds in every earlier message, and with `store: false` OpenAI rejects a request that holds no user message with a 400, "At least one user message is required in the input".
+- The agent's `store` setting applies to the compaction call and to every later request. When the provider keeps the response, eve refers to the record by id. With `store: false`, eve sends the record inline with its encrypted content, so the session stays resumable after the provider's retention.
+- Through AI Gateway, eve sets `providerOptions.gateway.only` to `["openai"]` on every request that holds the record, because another provider can't read it. A `gateway.only` you set is narrowed to `["openai"]` on those requests. If your list excludes `openai`, a request that holds the record fails with an error that names `gateway.only`.
+- A session that switches to a model that can't read the record, such as Codex or an OpenAI-compatible endpoint, logs a warning on each request and sends the history without the record. Those models compact with a text summary.

@@ -1,4 +1,4 @@
-import { type LanguageModel, type ModelMessage, streamText } from "ai";
+import { type LanguageModel, type ModelMessage, streamText, type ToolSet } from "ai";
 
 import { estimateTokens } from "#harness/token-estimate.js";
 import { createLogger, logError } from "#internal/logging.js";
@@ -15,10 +15,20 @@ import { requestPrefix } from "#harness/compaction/request-prefix.js";
 import {
   type CompactionCallRequest,
   type CompactionCallResult,
+  type CompactionContext,
   CompactionOverflowError,
+  DEFAULT_COMPACTION_THRESHOLD,
 } from "#shared/compaction-strategy.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
 import { defaultCompaction } from "#public/experimental/compaction/default.js";
+import { openaiNativeCompaction } from "#harness/compaction/native.js";
+import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
+import type { JsonObject } from "#shared/json.js";
+import {
+  holdsOpenAICompaction,
+  pinnedToOpenAI,
+  withoutOpenAICompaction,
+} from "#shared/openai-compaction-item.js";
 import type { PublicAgentStaticModelDefinition } from "#shared/agent-definition.js";
 import { checksSessionEvents } from "#shared/dev-checks.js";
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
@@ -61,7 +71,7 @@ import {
   gatewayModelId,
   type TokenUsageDelta,
 } from "#harness/model-call/usage.js";
-import { modelIdentity, resolveModelProfile } from "#harness/model-profile.js";
+import { modelIdentity, resolveModelProfile, type ModelProfile } from "#harness/model-profile.js";
 import { markUsageReported, NO_USAGE } from "#harness/session-usage.js";
 import { addTokenUsage } from "#shared/token-usage-math.js";
 import { controlDeliveryFor } from "#harness/session-machine/transitions.js";
@@ -240,14 +250,21 @@ async function decideHistory(
     async (): Promise<RequestPrefix> =>
       input.request ?? (await requestPrefix(step, (await turnModel()).model)),
   );
-  const executors: Record<
-    CallSource,
+  const executors = new Map<
+    `${CallSource}:${boolean}`,
     Map<PublicAgentStaticModelDefinition | undefined, ReturnType<typeof modelExecutor>>
-  > = { builtIn: new Map(), turn: new Map() };
-  const executorFor = (which: PublicAgentStaticModelDefinition | undefined, source: CallSource) => {
+  >();
+  const executorFor = (
+    which: PublicAgentStaticModelDefinition | undefined,
+    source: CallSource,
+    cached: boolean,
+  ) => {
+    const key = `${source}:${cached}` as const;
+    const byModel = executors.get(key) ?? new Map();
     const known =
-      executors[source].get(which) ?? modelExecutor(step, { ...input, turnModel }, which, source);
-    executors[source].set(which, known);
+      byModel.get(which) ?? modelExecutor(step, { ...input, turnModel }, which, source, cached);
+    byModel.set(which, known);
+    executors.set(key, byModel);
     return known;
   };
   const openRun = async (modelId: string) => {
@@ -258,37 +275,62 @@ async function decideHistory(
     );
   };
   const openChange = () => change.open();
-  const callFrom =
-    (source: CallSource) =>
-    async (request: CompactionCallRequest): Promise<CompactionCallResult> => {
-      await openChange();
-      const executor = await executorFor(request.model, source);
-      await openRun(executor.modelId);
-      const system =
-        request.system === undefined
-          ? (await requestOf()).instructions
-          : request.system || undefined;
-      let called: Awaited<ReturnType<typeof executor.run>>;
-      try {
-        called = await executor.run({
-          messages: await hydrateSandboxAttachments(request.messages as HarnessModelMessage[]),
-          providerOptions: request.providerOptions,
-          system,
-        });
-      } catch (error) {
-        if (isContextOverflowError(error)) throw new CompactionOverflowError({ cause: error });
-        throw error;
-      }
-      summaryUsage.push(called.usage);
-      return {
-        messages: validateHarnessModelMessages(called.messages) as StoredHistoryMessage[],
-        text: called.text,
-      };
+  const callWith = async (
+    request: CompactionCallRequest,
+    source: CallSource,
+    inheritTools: boolean,
+  ): Promise<CompactionCallResult> => {
+    await openChange();
+    const executor = await executorFor(request.model, source, inheritTools);
+    await openRun(executor.modelId);
+    const system =
+      request.system === undefined ? (await requestOf()).instructions : request.system || undefined;
+    let called: Awaited<ReturnType<typeof executor.run>>;
+    try {
+      called = await executor.run({
+        messages: await hydrateSandboxAttachments(request.messages as HarnessModelMessage[]),
+        providerOptions: request.providerOptions,
+        system,
+        ...(inheritTools && { tools: (await requestOf()).tools }),
+      });
+    } catch (error) {
+      if (isContextOverflowError(error)) throw new CompactionOverflowError({ cause: error });
+      throw error;
+    }
+    summaryUsage.push(called.usage);
+    return {
+      messages: validateHarnessModelMessages(called.messages) as StoredHistoryMessage[],
+      text: called.text,
     };
-  const calls: Calls = { builtIn: callFrom("builtIn"), turn: callFrom("turn") };
+  };
+  const calls: Calls = {
+    builtIn: (request) => callWith(request, "builtIn", false),
+    native: (request) => callWith(request, "builtIn", true),
+    turn: (request) => callWith(request, "turn", false),
+  };
   const settings = agentSettings(step);
   const strategy = settings.compactionStrategy;
   const text = defaultCompaction({ threshold: settings.thresholdPercent });
+  const builtIn = async (ctx: CompactionContext, native: StrategyRun["call"]) => {
+    if (settings.compactionModel !== undefined) return await text(ctx);
+    const profile = resolveModelProfile((await turnModel()).model);
+    if (profile.nativeCompaction?.kind !== "openai") return await text(ctx);
+    try {
+      return await openaiNativeCompaction(ctx, {
+        call: native,
+        fraction: settings.thresholdPercent ?? DEFAULT_COMPACTION_THRESHOLD,
+        gateway: profile.gateway,
+      });
+    } catch (error) {
+      throwIfSessionStreamDead(error);
+      throwIfTurnAborted(step.config.abortSignal);
+      log.warn("OpenAI's compaction failed, so eve summarizes the history as text", {
+        sessionId: step.session.sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return await text(ctx);
+    }
+  };
   const fixedTokens = fixedPartTokens(input);
   const identityFor = (source: CallSource) => async () =>
     source === "builtIn" && settings.compactionModel !== undefined
@@ -320,7 +362,10 @@ async function decideHistory(
     tokens: number,
   ): Promise<readonly StoredHistoryMessage[] | undefined> => {
     const below = once(async () =>
-      text(await compactionContext(runAt(run, "builtIn"), { history, tokens })),
+      builtIn(
+        await compactionContext(runAt(run, "builtIn"), { history, tokens }),
+        run.calls.native,
+      ),
     );
     return strategy === undefined
       ? await below()
@@ -340,7 +385,7 @@ async function decideHistory(
       (history, tokens) =>
         decide(
           {
-            calls: { builtIn: refuseCall, turn: refuseCall },
+            calls: { builtIn: refuseCall, native: refuseCall, turn: refuseCall },
             overflow: false,
             requested: false,
           },
@@ -394,6 +439,7 @@ type CallSource = "builtIn" | "turn";
 
 interface Calls {
   readonly builtIn: StrategyRun["call"];
+  readonly native: StrategyRun["call"];
   readonly turn: StrategyRun["call"];
 }
 
@@ -504,6 +550,7 @@ async function compactionModel(
 
 interface ModelRequest {
   readonly messages: ModelMessage[];
+  readonly tools?: ToolSet;
   readonly system: RequestInstructions;
   readonly providerOptions?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
 }
@@ -517,6 +564,7 @@ async function modelExecutor(
   },
   which: PublicAgentStaticModelDefinition | undefined,
   source: CallSource,
+  keepPromptCache: boolean,
 ): Promise<{
   readonly modelId: string;
   run(prompt: ModelRequest): ReturnType<typeof streamCompactionCall>;
@@ -554,7 +602,7 @@ async function modelExecutor(
     providerOptions: resolveCallProviderOptions({
       auth: step.ctx.get(AuthKey) ?? null,
       profile,
-      promptCache: "none" as const,
+      ...(!keepPromptCache && { promptCache: "none" as const }),
       providerOptions: reference?.providerOptions,
       session,
     }) as Parameters<typeof streamText>[0]["providerOptions"],
@@ -565,7 +613,7 @@ async function modelExecutor(
   let maxOutputTokensOverride =
     reference === undefined ? undefined : step.ctx.get(ModelMaxOutputTokensKey)?.[reference.id];
   const run = async (prompt: ModelRequest) => {
-    const { providerOptions, ...rest } = prompt;
+    const { providerOptions, tools, ...rest } = prompt;
     for (;;) {
       const maxOutputTokens = resolveMaxOutputTokens(
         reference?.contextWindowTokens,
@@ -580,7 +628,15 @@ async function modelExecutor(
               ...call,
               ...rest,
               ...(maxOutputTokens !== undefined && { maxOutputTokens }),
-              providerOptions: mergeProviderOptions(call.providerOptions, providerOptions),
+              ...(profile.nativeCompaction === undefined && {
+                messages: withoutOpenAICompaction(rest.messages),
+              }),
+              providerOptions: pinnedProviderOptions(
+                mergeProviderOptions(call.providerOptions, providerOptions),
+                profile,
+                rest.messages,
+              ),
+              ...(tools !== undefined && { tools: withoutExecutors(tools) }),
             }),
           retryScope,
           config.abortSignal,
@@ -620,7 +676,38 @@ function mergeProviderOptions(
   for (const [provider, options] of Object.entries(extra)) {
     merged[provider] = { ...merged[provider], ...options };
   }
+  const allowed = narrowedGatewayOnly(base?.gateway?.only, extra.gateway?.only);
+  if (allowed !== undefined) merged.gateway = { ...merged.gateway, only: allowed };
   return merged as Parameters<typeof streamText>[0]["providerOptions"];
+}
+
+function pinnedProviderOptions(
+  providerOptions: Parameters<typeof streamText>[0]["providerOptions"],
+  profile: ModelProfile,
+  messages: ModelRequest["messages"],
+): Parameters<typeof streamText>[0]["providerOptions"] {
+  if (!profile.gateway || profile.nativeCompaction === undefined) return providerOptions;
+  if (!holdsOpenAICompaction(messages)) return providerOptions;
+  return pinnedToOpenAI(providerOptions as Record<string, JsonObject> | undefined) as Parameters<
+    typeof streamText
+  >[0]["providerOptions"];
+}
+
+function narrowedGatewayOnly(configured: unknown, requested: unknown): unknown[] | undefined {
+  if (!Array.isArray(configured) || !Array.isArray(requested)) return undefined;
+  const allowed = requested.filter((provider) => configured.includes(provider));
+  if (allowed.length === 0) {
+    throw new Error(
+      `The compaction request needs AI Gateway provider ${requested.join(", ")}, which this agent's gateway.only (${configured.join(", ")}) excludes, so eve did not send the history.`,
+    );
+  }
+  return allowed;
+}
+
+function withoutExecutors(tools: ToolSet): ToolSet {
+  return Object.fromEntries(
+    Object.entries(tools).map(([name, tool]) => [name, { ...tool, execute: undefined }]),
+  ) as ToolSet;
 }
 
 function countSummaryUsage(step: Step, betweenTurns: true | undefined, usage: Usage | undefined) {
