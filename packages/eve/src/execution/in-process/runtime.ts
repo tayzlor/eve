@@ -50,6 +50,13 @@ export function createInProcessRuntime(
 ): InProcessRuntime {
   const runtimes = new Map<string, InProcessRuntime>();
   const runtimeFor = (child: SessionRuntimeConfig): InProcessRuntime => {
+    if (
+      child.agent !== undefined &&
+      (child.dynamicSubagentAgentConfig !== undefined ||
+        child.agentSessionRuntimeOverrides !== undefined)
+    ) {
+      return runtimeOn(host, child);
+    }
     const key = child.agent === undefined ? JSON.stringify(child) : `agent:${child.agent.id}`;
     let runtime = runtimes.get(key);
     if (runtime === undefined) runtimes.set(key, (runtime = runtimeOn(host, child)));

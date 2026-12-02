@@ -136,23 +136,22 @@ export function startCallBody(input: WorkflowBodyInput): StartedWorkflowBody {
   ] as
     | {
         readonly hasHost: () => boolean;
-        readonly attachStepMethods?: (
-          ctx: WorkflowCallContext,
-          run: WorkflowToolRunContext,
-        ) => () => Promise<void>;
+        readonly runBody?: <T>(ctx: WorkflowCallContext, fn: () => Promise<T>) => Promise<T>;
       }
     | undefined;
-  const releaseSteps = inProcessShim?.hasHost()
-    ? inProcessShim.attachStepMethods?.(ctx, run)
-    : undefined;
   return {
     asks,
     close: async () => {
-      await releaseSteps?.();
       await agentSessions.close();
     },
     control: signals,
-    outcome: executeCallBody(input, ctx, signals, from),
+    outcome: executeCallBody(
+      input,
+      ctx,
+      signals,
+      from,
+      inProcessShim?.hasHost() ? inProcessShim.runBody : undefined,
+    ),
     usage,
   };
 }
@@ -162,6 +161,7 @@ async function executeCallBody(
   ctx: WorkflowCallContext,
   signals: WorkflowCallSignals,
   from: WorkflowToolRunRef,
+  runInProcessBody?: <T>(ctx: WorkflowCallContext, fn: () => Promise<T>) => Promise<T>,
 ): Promise<WorkflowToolRunOutcome> {
   try {
     const target = findStubTarget(input.agentContext.toolStubs, input.toolName);
@@ -176,11 +176,11 @@ async function executeCallBody(
         return { output: toolStubOutput(result.outcome), status: "completed" };
     }
     const entryPoint = resolveWorkflowEntryPoint<WorkflowCallEntryPoint>(input);
-    const result = entryPoint(input.executeInput ?? input.input, ctx);
-    let output: unknown;
-    if (!isAsyncIterable(result)) {
-      output = await result;
-    } else {
+    const executeEntry = async (): Promise<unknown> => {
+      const result = entryPoint(input.executeInput ?? input.input, ctx);
+      if (!isAsyncIterable(result)) {
+        return await result;
+      }
       const iterator = result[Symbol.asyncIterator]();
       let last: JsonValue | undefined;
       let next = await iterator.next();
@@ -189,8 +189,12 @@ async function executeCallBody(
         await input.owner.send({ from, kind: "report", update: next.value });
         next = await iterator.next();
       }
-      output = next.value ?? last;
-    }
+      return next.value ?? last;
+    };
+    const output =
+      runInProcessBody !== undefined
+        ? await runInProcessBody(ctx, executeEntry)
+        : await executeEntry();
     return { output: toWorkflowOutput(input, output), status: "completed" };
   } catch (error) {
     if (signals.interrupted) return { output: INTERRUPTED_OUTPUT, status: "completed" };
