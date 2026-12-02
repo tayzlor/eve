@@ -33,10 +33,9 @@ export const resumeWebhook = (...a) => shim.resumeHook(...a);
 function isExternalSpecifier(id: string, entryPath: string, isResolved: boolean): boolean {
   if (id === entryPath) return false;
   if (id.startsWith("node:") || id === "eve" || id.startsWith("eve/")) return true;
-  if (id.startsWith(".") || id.startsWith("/") || /^[a-zA-Z]:[\\/]/.test(id)) {
-    return id.includes("/node_modules/") || id.includes("\\node_modules\\");
-  }
-  return !isResolved;
+  if (!isResolved) return false;
+  if (/\.[cm]?tsx?$/.test(id)) return false;
+  return id.includes("/node_modules/") || id.includes("\\node_modules\\");
 }
 
 export async function importReloadableModule(
