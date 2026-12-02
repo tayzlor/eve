@@ -49,9 +49,8 @@ import {
 } from "#internal/schedules/consumer-route.js";
 import { loadCompiledManifest } from "#runtime/loaders/manifest.js";
 import { installInProcessLocalDevCapability } from "#runtime/local-dev-capability.js";
+import type { CodeSandbox } from "#runtime/sandbox/code-sandbox.js";
 import { installWorkflowSandboxModule } from "#shared/workflow-sandbox.js";
-import { codeSandbox } from "#runtime/sandbox/code-sandbox.js";
-import { HostSandbox } from "#sandbox/providers/host.js";
 import type { SessionHandle } from "#shared/session.js";
 
 const LOCAL_DEV_IDENTITY: SessionAuthContext = {
@@ -78,6 +77,7 @@ export interface StartInProcessDevOptions {
   readonly interactiveClient?: boolean;
   readonly onReload?: (event: WatchAgentReloadEvent) => void;
   readonly onError?: (error: unknown, changedPath?: string) => void;
+  readonly sandbox?: CodeSandbox;
 }
 
 export async function startInProcessDev(
@@ -86,9 +86,6 @@ export async function startInProcessDev(
   installWorkflowSandboxModule(RunModule);
   await loadDevelopmentEnvironmentFiles(options.appRoot);
   const agentRoot = options.agentRoot ?? join(options.appRoot, "agent");
-  const sandbox = codeSandbox(HostSandbox.environment({ cwd: options.appRoot }), {
-    appRoot: options.appRoot,
-  });
   const previousEveDev = process.env.EVE_DEV;
   const previousWorkerAppRoot = process.env[DEVELOPMENT_WORKER_APP_ROOT_ENV];
   const restoreDevEnv = () => {
@@ -115,7 +112,7 @@ export async function startInProcessDev(
       developmentExtensions: options.developmentExtensions ?? defaultDevelopmentExtensions(),
       onError: options.onError,
       onReload: options.onReload,
-      sandbox,
+      ...(options.sandbox !== undefined && { sandbox: options.sandbox }),
     });
   } catch (error) {
     if (options.instrumentation === true) {

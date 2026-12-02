@@ -1,177 +1,100 @@
+import { createHash } from "node:crypto";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { rolldown } from "rolldown";
 
-import { sha256Hex } from "#shared/digest.js";
+export interface ImportReloadableModuleOptions {
+  readonly appRoot: string;
+  readonly entryPath: string;
+  readonly cacheBust?: string;
+}
 
-const TS_EXTENSION = /\.[cm]?tsx?$/;
+const WORKFLOW_SHIM_ID = "\0eve-workflow-shim";
+const WORKFLOW_SHIM_SOURCE = `const shim = globalThis[Symbol.for("eve.in-process-workflow-shim")];
+export const sleep = (...a) => shim.sleep(...a);
+export const createHook = (...a) => shim.createHook(...a);
+export const createWebhook = (...a) => shim.createWebhook(...a);
+export const getWorkflowMetadata = (...a) => shim.getWorkflowMetadata(...a);
+export const getStepMetadata = () => ({ attempt: 1, stepId: "in-process-step", stepStartedAt: new Date() });
+export const getWritable = () => { throw new Error("getWritable is not supported in in-process dev mode."); };
+export class FatalError extends Error { constructor(m) { super(m); this.name = "FatalError"; this.fatal = true; } }
+export class RetryableError extends Error { constructor(m, o) { super(m); this.name = "RetryableError"; this.retryAfter = o?.retryAfter; } }
+`;
 
-function isExternalSpecifier(
-  id: string,
-  entryPaths: ReadonlySet<string>,
-  isResolved: boolean,
-): boolean {
-  if (entryPaths.has(id) || id.includes("?eve-mount=")) return false;
+const WORKFLOW_API_SHIM_ID = "\0eve-workflow-api-shim";
+const WORKFLOW_API_SHIM_SOURCE = `const shim = globalThis[Symbol.for("eve.in-process-workflow-shim")];
+export const start = (...a) => shim.start(...a);
+export const resumeHook = (...a) => shim.resumeHook(...a);
+export const resumeWebhook = (...a) => shim.resumeHook(...a);
+`;
+
+function isExternalSpecifier(id: string, entryPath: string, isResolved: boolean): boolean {
+  if (id === entryPath) return false;
   if (id.startsWith("node:") || id === "eve" || id.startsWith("eve/")) return true;
-  if (id.startsWith(".") || id.startsWith("\0")) return false;
-  if (isResolved) {
-    if (TS_EXTENSION.test(id)) return false;
+  if (id.startsWith(".") || id.startsWith("/") || /^[a-zA-Z]:[\\/]/.test(id)) {
     return id.includes("/node_modules/") || id.includes("\\node_modules\\");
   }
-  return false;
+  return !isResolved;
 }
 
-function rawAssetPlugin() {
-  return {
-    name: "eve-raw-query",
-    resolveId(source: string, importer: string | undefined) {
-      if (importer === undefined) return null;
-      if (source.endsWith("?raw")) {
-        const clean = source.slice(0, -4);
-        return `${resolve(dirname(importer), clean)}?raw`;
-      }
-      const mountIdx = source.indexOf("?eve-mount=");
-      if (mountIdx !== -1) {
-        const clean = source.slice(0, mountIdx);
-        const query = source.slice(mountIdx);
-        return `${resolve(dirname(importer), clean)}${query}`;
-      }
-      const importerMountIdx = importer.indexOf("?eve-mount=");
-      if (importerMountIdx !== -1 && (source.startsWith("./") || source.startsWith("../"))) {
-        const query = importer.slice(importerMountIdx);
-        const cleanImporter = importer.slice(0, importerMountIdx);
-        const resolved = resolve(dirname(cleanImporter), source);
-        return `${resolved}${query}`;
-      }
-      return null;
-    },
-    async load(id: string) {
-      if (id.endsWith("?raw")) {
-        const content = await readFile(id.slice(0, -4), "utf8");
-        return `export default ${JSON.stringify(content)};`;
-      }
-      const mountIdx = id.indexOf("?eve-mount=");
-      if (mountIdx !== -1) {
-        const cleanPath = id.slice(0, mountIdx);
-        return {
-          code: await readFile(cleanPath, "utf8"),
-          moduleType: TS_EXTENSION.test(cleanPath) ? ("ts" as const) : ("js" as const),
-        };
-      }
-      if (id.endsWith(".bin")) {
-        const content = await readFile(id);
-        return `export default ${JSON.stringify(`data:application/octet-stream;base64,${content.toString("base64")}`)};`;
-      }
-      return null;
-    },
-  };
-}
-
-export interface BundledModuleLoader {
-  load(entryPath: string): Promise<Record<string, unknown> | undefined>;
-}
-
-export function createBundledModuleLoader(input: {
-  readonly appRoot: string;
-  readonly cacheBust: string;
-  readonly entryPaths: readonly string[];
-}): BundledModuleLoader {
-  const unique = [...new Set(input.entryPaths.map((p) => resolve(p)))];
-  const entrySet = new Set(unique);
-  let built: Promise<ReadonlyMap<string, string>> | undefined;
-  const loaded = new Map<string, Promise<Record<string, unknown>>>();
-
-  const build = (): Promise<ReadonlyMap<string, string>> => {
-    built ??= (async () => {
-      if (unique.length === 0) return new Map();
-      const batchKey = sha256Hex(`${input.cacheBust}:${unique.join("\0")}`).slice(0, 16);
-      const outDir = join(input.appRoot, ".eve", "dev-cache", `batch-${batchKey}`);
-      await mkdir(outDir, { recursive: true });
-      const entries: Record<string, string> = {};
-      const byPath = new Map<string, string>();
-      for (let i = 0; i < unique.length; i += 1) {
-        const name = `m${i}`;
-        entries[name] = unique[i]!;
-        byPath.set(unique[i]!, join(outDir, `${name}.mjs`));
-      }
-      const bundle = await rolldown({
-        external: (id, _importer, isResolved) => isExternalSpecifier(id, entrySet, isResolved),
-        input: entries,
-        moduleTypes: {
-          ".md": "text",
-          ".txt": "text",
-        },
-        platform: "node",
-        plugins: [rawAssetPlugin()],
-      });
-      try {
-        await bundle.write({
-          chunkFileNames: "chunk-[hash].mjs",
-          dir: outDir,
-          entryFileNames: "[name].mjs",
-          format: "esm",
-        });
-      } finally {
-        await bundle.close();
-      }
-      return byPath;
-    })();
-    return built;
-  };
-
-  return {
-    async load(entryPath: string): Promise<Record<string, unknown> | undefined> {
-      const normalized = resolve(entryPath);
-      if (!entrySet.has(normalized)) return undefined;
-      let promise = loaded.get(normalized);
-      if (promise === undefined) {
-        promise = (async () => {
-          const map = await build();
-          const outFile = map.get(normalized)!;
-          return (await import(pathToFileURL(outFile).href)) as Record<string, unknown>;
-        })();
-        loaded.set(normalized, promise);
-      }
-      return await promise;
-    },
-  };
-}
-
-export async function importReloadableModule(input: {
-  readonly appRoot: string;
-  readonly cacheBust: string;
-  readonly entryPath: string;
-}): Promise<Record<string, unknown>> {
-  const cacheDir = join(input.appRoot, ".eve", "dev-cache");
+export async function importReloadableModule(
+  options: ImportReloadableModuleOptions,
+): Promise<Record<string, unknown>> {
+  const entryPath = resolve(options.entryPath);
+  const cacheDir = join(resolve(options.appRoot), ".eve", "dev-cache");
   await mkdir(cacheDir, { recursive: true });
-  const key = sha256Hex(`${input.entryPath}:${input.cacheBust}`).slice(0, 16);
-  const outFile = join(cacheDir, `${key}.mjs`);
-  const entrySet = new Set([input.entryPath]);
+  const digest = createHash("sha256").update(entryPath).digest("hex").slice(0, 16);
+  const outFile = join(cacheDir, `${digest}.mjs`);
+
   const bundle = await rolldown({
-    external: (id, _importer, isResolved) => isExternalSpecifier(id, entrySet, isResolved),
-    input: input.entryPath,
-    moduleTypes: {
-      ".md": "text",
-      ".txt": "text",
-    },
+    external: (id, _importer, isResolved) => isExternalSpecifier(id, entryPath, isResolved),
+    input: entryPath,
+    logLevel: "silent",
     platform: "node",
-    plugins: [rawAssetPlugin()],
+    plugins: [
+      {
+        name: "eve-dev-workflow-shim",
+        resolveId(source: string) {
+          if (source === "workflow") return WORKFLOW_SHIM_ID;
+          if (source === "workflow/api") return WORKFLOW_API_SHIM_ID;
+          return null;
+        },
+        load(id: string) {
+          if (id === WORKFLOW_SHIM_ID) return WORKFLOW_SHIM_SOURCE;
+          if (id === WORKFLOW_API_SHIM_ID) return WORKFLOW_API_SHIM_SOURCE;
+          return null;
+        },
+      },
+      {
+        name: "eve-dev-raw-asset",
+        resolveId(source: string, importer: string | undefined) {
+          if (importer === undefined || !source.endsWith("?raw")) return null;
+          return `${resolve(dirname(importer), source.slice(0, -4))}?raw`;
+        },
+        async load(id: string) {
+          if (!id.endsWith("?raw")) return null;
+          const text = await readFile(id.slice(0, -4), "utf8");
+          return { code: `export default ${JSON.stringify(text)};`, moduleType: "js" as const };
+        },
+      },
+    ],
   });
   try {
-    await bundle.write({
-      codeSplitting: false,
-      file: outFile,
-      format: "esm",
-    });
+    await bundle.write({ codeSplitting: false, file: outFile, format: "esm" });
   } finally {
     await bundle.close();
   }
-  try {
-    return (await import(pathToFileURL(outFile).href)) as Record<string, unknown>;
-  } finally {
-    await rm(outFile, { force: true }).catch(() => undefined);
-    await rm(dirname(outFile), { recursive: false }).catch(() => undefined);
-  }
+
+  const baseUrl = pathToFileURL(outFile).href;
+  const specifier =
+    options.cacheBust === undefined
+      ? baseUrl
+      : `${baseUrl}?v=${encodeURIComponent(options.cacheBust)}`;
+  return (await import(specifier)) as Record<string, unknown>;
+}
+
+export async function clearReloadableModuleCache(appRoot: string): Promise<void> {
+  await rm(join(resolve(appRoot), ".eve", "dev-cache"), { force: true, recursive: true });
 }

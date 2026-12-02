@@ -7,6 +7,8 @@ import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
 import { startInProcessDev } from "#cli/dev/in-process-dev.js";
+import { codeSandbox } from "#runtime/sandbox/code-sandbox.js";
+import { HostSandbox } from "#sandbox/providers/host.js";
 import { EveTUIRunner, type AgentTUIRenderer } from "#cli/dev/tui/runner.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult } from "#internal/testing/approval-resume.js";
@@ -174,7 +176,12 @@ export default defineTool({
     );
     (globalThis as Record<string, unknown>)[MODEL_GLOBAL] = model;
 
-    const dev = await startInProcessDev({ appRoot: app.appRoot });
+    const dev = await startInProcessDev({
+      appRoot: app.appRoot,
+      sandbox: codeSandbox(HostSandbox.environment({ cwd: app.appRoot }), {
+        appRoot: app.appRoot,
+      }),
+    });
     const session = await dev.createSession();
     try {
       const turn1 = await (await session.send("Add a weather tool.")).result();
