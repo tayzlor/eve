@@ -7,6 +7,7 @@ import type {
   SessionCommand,
   SessionCommandResult,
 } from "#channel/types.js";
+import { readRemoteChildBinding } from "#execution/child-binding.js";
 import { registerInProcessRun, registerSessionLineStore } from "#execution/hosts.js";
 import { prepareInitialEntry, type SessionRuntimeConfig } from "#execution/initial-entry.js";
 import {
@@ -201,6 +202,10 @@ function runtimeOn(host: InProcessHost, config: SessionRuntimeConfig): InProcess
 
     async getStreamTailIndex(sessionId) {
       return await readSessionStreamTailIndex(sessionId);
+    },
+
+    async readChildBinding(parentSessionId, childSessionId) {
+      return await readRemoteChildBinding(parentSessionId, childSessionId);
     },
 
     async settled(sessionId) {

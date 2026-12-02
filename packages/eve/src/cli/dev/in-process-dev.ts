@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
 import { readdir } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { basename, join } from "node:path";
@@ -191,19 +192,65 @@ export function createInProcessDevelopmentServer(
         await serverState.remove().catch(() => undefined);
       }
       try {
-        let generation = 0;
-        const dev = await startInProcessDev({
-          appRoot,
-          developmentExtensions: options.developmentExtensions,
-          instrumentation: true,
-          interactiveClient: false,
-          onError: (error, changedPath) => {
-            logError(log, "in-process dev reload failed", error, { changedPath });
-          },
-          onReload: () => {
-            generation += 1;
-          },
+        const bindHost = options.host ?? "127.0.0.1";
+        const bindPort = options.port ?? 0;
+        const preboundServer = createServer();
+        await new Promise<void>((resolveReady, rejectReady) => {
+          preboundServer.once("error", rejectReady);
+          preboundServer.listen(bindPort, bindHost, () => {
+            preboundServer.off("error", rejectReady);
+            resolveReady();
+          });
         });
+        const boundAddress = preboundServer.address();
+        const boundPort =
+          boundAddress !== null && typeof boundAddress === "object" ? boundAddress.port : bindPort;
+        const boundUrl = `http://${bindHost}:${boundPort}`;
+        const previousBaseUrl = process.env.WORKFLOW_LOCAL_BASE_URL;
+        const previousPort = process.env.PORT;
+        const previousEveDev = process.env.EVE_DEV;
+        const previousDevAppRoot = process.env.EVE_DEV_APP_ROOT;
+        const previousDevControlUrl = process.env.EVE_DEV_CONTROL_URL;
+        process.env.WORKFLOW_LOCAL_BASE_URL = boundUrl;
+        process.env.PORT = String(boundPort);
+        process.env.EVE_DEV = "1";
+        process.env.EVE_DEV_APP_ROOT = appRoot;
+        process.env.EVE_DEV_CONTROL_URL = boundUrl;
+        let stopSchedulePoller: (() => void) | undefined;
+        restoreBaseUrl = () => {
+          stopSchedulePoller?.();
+          if (previousBaseUrl === undefined) delete process.env.WORKFLOW_LOCAL_BASE_URL;
+          else process.env.WORKFLOW_LOCAL_BASE_URL = previousBaseUrl;
+          if (previousPort === undefined) delete process.env.PORT;
+          else process.env.PORT = previousPort;
+          if (previousEveDev === undefined) delete process.env.EVE_DEV;
+          else process.env.EVE_DEV = previousEveDev;
+          if (previousDevAppRoot === undefined) delete process.env.EVE_DEV_APP_ROOT;
+          else process.env.EVE_DEV_APP_ROOT = previousDevAppRoot;
+          if (previousDevControlUrl === undefined) delete process.env.EVE_DEV_CONTROL_URL;
+          else process.env.EVE_DEV_CONTROL_URL = previousDevControlUrl;
+        };
+        let generation = 0;
+        let dev: InProcessDevHandle;
+        try {
+          dev = await startInProcessDev({
+            appRoot,
+            developmentExtensions: options.developmentExtensions,
+            instrumentation: true,
+            interactiveClient: false,
+            onError: (error, changedPath) => {
+              logError(log, "in-process dev reload failed", error, { changedPath });
+            },
+            onReload: () => {
+              generation += 1;
+            },
+          });
+        } catch (error) {
+          await new Promise<void>((resolveClose) => preboundServer.close(() => resolveClose()));
+          restoreBaseUrl();
+          restoreBaseUrl = undefined;
+          throw error;
+        }
         devHandle = dev;
         const currentRevision = async () => `${await dev.watched.agent.revision()}:${generation}`;
         const compiledChannels = dev.watched.agent.compiled?.resolvedAgent.channels ?? [];
@@ -222,16 +269,16 @@ export function createInProcessDevelopmentServer(
           agentRoot: join(appRoot, "agent"),
           ...(Object.keys(channels).length > 0 ? { channels } : {}),
           getAgent: () => dev.watched.agent,
-          host: options.host,
+          host: bindHost,
           onReload: async () => {
             await dev.watched.reload();
             return await currentRevision();
           },
-          port: options.port,
+          port: boundPort,
           readRevision: currentRevision,
+          server: preboundServer,
           serverId,
         });
-        let stopSchedulePoller: (() => void) | undefined;
         const queueBaseUrl = process.env.VERCEL_QUEUE_BASE_URL;
         const queueToken = process.env.VERCEL_QUEUE_TOKEN;
         if (queueBaseUrl && queueToken) {
@@ -292,29 +339,6 @@ export function createInProcessDevelopmentServer(
           };
         }
         await serverState.write({ id: serverId, pid: process.pid, url: httpServer.url });
-        const previousBaseUrl = process.env.WORKFLOW_LOCAL_BASE_URL;
-        const previousPort = process.env.PORT;
-        const previousEveDev = process.env.EVE_DEV;
-        const previousDevAppRoot = process.env.EVE_DEV_APP_ROOT;
-        const previousDevControlUrl = process.env.EVE_DEV_CONTROL_URL;
-        process.env.WORKFLOW_LOCAL_BASE_URL = httpServer.url;
-        process.env.PORT = String(httpServer.port);
-        process.env.EVE_DEV = "1";
-        process.env.EVE_DEV_APP_ROOT = appRoot;
-        process.env.EVE_DEV_CONTROL_URL = httpServer.url;
-        restoreBaseUrl = () => {
-          stopSchedulePoller?.();
-          if (previousBaseUrl === undefined) delete process.env.WORKFLOW_LOCAL_BASE_URL;
-          else process.env.WORKFLOW_LOCAL_BASE_URL = previousBaseUrl;
-          if (previousPort === undefined) delete process.env.PORT;
-          else process.env.PORT = previousPort;
-          if (previousEveDev === undefined) delete process.env.EVE_DEV;
-          else process.env.EVE_DEV = previousEveDev;
-          if (previousDevAppRoot === undefined) delete process.env.EVE_DEV_APP_ROOT;
-          else process.env.EVE_DEV_APP_ROOT = previousDevAppRoot;
-          if (previousDevControlUrl === undefined) delete process.env.EVE_DEV_CONTROL_URL;
-          else process.env.EVE_DEV_CONTROL_URL = previousDevControlUrl;
-        };
         return {
           appRoot,
           kind: "started",

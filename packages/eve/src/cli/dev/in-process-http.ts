@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Readable } from "node:stream";
 
@@ -58,6 +58,7 @@ export interface InProcessHttpServerOptions {
   readonly onReload?: () => Promise<string>;
   readonly port?: number;
   readonly readRevision?: () => Promise<string>;
+  readonly server?: Server;
   readonly serverId?: string;
 }
 
@@ -87,7 +88,7 @@ export async function startInProcessHttpServer(
     eveChannel({
       auth: async (): Promise<EveAuthResult> => ({ ...caller, allowAgentInfo: true }),
     });
-  const allChannels: Record<string, CompiledChannel> = { ...(options.channels ?? {}) };
+  const allChannels: Record<string, CompiledChannel> = { ...options.channels };
   if (allChannels.eve === undefined && isCompiledChannel(defaultEveChannel)) {
     allChannels.eve = defaultEveChannel;
   }
@@ -122,16 +123,24 @@ export async function startInProcessHttpServer(
   });
   let handleRequest: (request: Request) => Promise<Response> = async () =>
     Response.json({ error: "Server starting.", ok: false }, { status: 503 });
-  const server = createServer((req, res) => {
-    void serveNodeRequest(req, res, handleRequest);
-  });
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(port, host, () => {
-      server.off("error", reject);
-      resolve();
+  const server =
+    options.server ??
+    createServer((req, res) => {
+      void serveNodeRequest(req, res, handleRequest);
     });
-  });
+  if (options.server !== undefined) {
+    server.on("request", (req, res) => {
+      void serveNodeRequest(req, res, handleRequest);
+    });
+  } else {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(port, host, () => {
+        server.off("error", reject);
+        resolve();
+      });
+    });
+  }
   const address = server.address() as AddressInfo;
   const boundHost =
     address.address === "0.0.0.0" || address.address === "::" ? "127.0.0.1" : address.address;
